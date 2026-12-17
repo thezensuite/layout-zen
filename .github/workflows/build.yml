@@ -1,0 +1,40 @@
+name: macOS
+on: [pull_request, workflow_dispatch]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, major: 15 }
+          - { runner: macos-26, major: 26 }
+          - { runner: xcode-27, major: 27 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Capture initial UI references for review
+        if: matrix.major != 15
+        run: ZEN_RECORD_SNAPSHOTS=1 swift test --filter SettingsTests
+      - uses: thezensuite/zen-workflows/app-ci@ea183f6c0b8427d3a5458c6e08ca6f9918f56d07
+        with:
+          major: ${{ matrix.major }}
+          arch: arm64
+      - name: Check menu and settings lifecycle on the runner
+        timeout-minutes: 2
+        run: ./Tests/Live/smoke.sh
+      - name: Save synthetic UI renders for review
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: settings-${{ matrix.runner }}
+          path: ${{ runner.temp }}/ZenSnapshots/
+          if-no-files-found: error
+          retention-days: 7
