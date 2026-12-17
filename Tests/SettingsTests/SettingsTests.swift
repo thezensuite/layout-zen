@@ -38,7 +38,10 @@ final class SettingsTests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent("References")
         for enabled in [true, false] {
             let services = ZenServices(previewLogin: .off, trusted: enabled, updates: .unavailable)
+            // macOS 15 reports a 1 pt difference in fitting height on CI.
+            // Pad the test canvas and let taller panels keep their natural height.
             let view = PrimaryPanel(model: Model(), services: services, perform: { _ in }, settings: {})
+                .frame(minHeight: enabled ? 332 : 112, alignment: .top)
             try ZenSnapshot.verify(view, name: enabled ? "panel" : "permission", directory: dir,
                                    record: ProcessInfo.processInfo.environment["ZEN_RECORD_SNAPSHOTS"] == "1")
         }
