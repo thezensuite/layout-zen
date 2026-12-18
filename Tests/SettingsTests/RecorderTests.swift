@@ -6,15 +6,7 @@ import ZenSystem
 
 final class RecorderTests: XCTestCase {
     @MainActor func testRecorderAtBottomOfShortcutList() throws {
-        _ = NSApplication.shared
-        if !NSRunningApplication.current.isFinishedLaunching {
-            NSApp.setActivationPolicy(.prohibited)
-            NSApp.finishLaunching()
-        }
-        // Activate the test process's own accessibility tree, without inspecting other apps.
-        var role: CFTypeRef?
-        let app = AXUIElementCreateApplication(getpid())
-        XCTAssertEqual(AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role), .success)
+        prepareTestApplication()
         let model = Model()
         let services = ZenServices(previewLogin: .off, trusted: true, updates: .unavailable)
         let host = NSHostingView(rootView: ProductSettings(model: model, services: services, initial: .secondary))
@@ -92,5 +84,20 @@ final class RecorderTests: XCTestCase {
         try check("Shift Command X")
         let restore: Any? = try button("Record Restore").accessibilityValue?()
         XCTAssertEqual(restore as? String, "Control Option Delete")
+    }
+}
+
+extension XCTestCase {
+    /// Initialize AX before any synthetic view mounts its AppKit controls, regardless of test order.
+    @MainActor func prepareTestApplication() {
+        _ = NSApplication.shared
+        if !NSRunningApplication.current.isFinishedLaunching {
+            NSApp.setActivationPolicy(.prohibited)
+            NSApp.finishLaunching()
+        }
+        // Activate the test process's own accessibility tree, without inspecting other apps.
+        var role: CFTypeRef?
+        let app = AXUIElementCreateApplication(getpid())
+        XCTAssertEqual(AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role), .success)
     }
 }

@@ -83,7 +83,7 @@ final class EdgeMonitor {
         if event.type == .leftMouseUp {
             defer { cancel() }
             guard observedDrag, screens == Display.connected else { return }
-            engine.release(at: p, path: path, gap: model.gap) { [weak self] issue in
+            engine.release(at: p, path: path, model: model) { [weak self] issue in
                 self?.model.message = issue?.rawValue
             }
             return

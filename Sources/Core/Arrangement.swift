@@ -5,9 +5,10 @@ import Foundation
 public struct Arrangement {
     public let original: CGRect
     public let result: CGRect
-    public let command: LayoutCommand
+    /// Explicit helper placements restore normally but never start a shortcut cycle.
+    public let command: LayoutCommand?
 
-    public init(original: CGRect, result: CGRect, command: LayoutCommand) {
+    public init(original: CGRect, result: CGRect, command: LayoutCommand?) {
         self.original = original
         self.result = result
         self.command = command

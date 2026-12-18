@@ -1,5 +1,6 @@
 import XCTest
 import LayoutZenCore
+import ZenCompatibility
 @testable import LayoutZenModule
 
 private final class Fixture: ArrangedWindow {
@@ -47,6 +48,58 @@ final class WindowTests: XCTestCase {
         XCTAssertThrowsError(try run(.restore, a)) { XCTAssertEqual($0 as? WindowIssue, .missing) }
         try run(.restore, b)
         XCTAssertEqual(b.rect, initial)
+    }
+
+    func testHelperKeepsIndependentRestoreFramesWithoutStartingARepeat() throws {
+        let a = Fixture(), b = Fixture()
+        var state = Placements<Fixture>()
+        let original = b.rect
+        _ = try state.arrange(.left, window: a, screens: [screen], gap: 8, mode: .sizes)
+        _ = try state.arrange(.bottom, window: b, screens: [screen], gap: 8, mode: .sizes)
+        let beforePicker = b.rect
+        b.rect = try XCTUnwrap(Tile.right.target(in: screen.work, current: b.rect, gap: 8))
+        state.recordHelper(b, original: beforePicker, result: b.rect)
+        XCTAssertNil(state.last(b)?.command)
+        let result = b.rect
+        _ = try state.arrange(.right, window: b, screens: [screen], gap: 8, mode: .sizes)
+        XCTAssertEqual(b.rect, result)
+        _ = try state.arrange(.restore, window: b, screens: [screen], gap: 8, mode: .sizes)
+        XCTAssertEqual(b.rect, original)
+        XCTAssertEqual(state.last(a)?.result, a.rect)
+    }
+
+    func testNativeTileShortcutAndDropConfirmBeforeHelperAndRestore() throws {
+        let work = CGRect(x: 0, y: 38, width: 1512, height: 944)
+        let display = Display(bounds: CGRect(x: 0, y: 0, width: 1512, height: 982), work: work)
+        let native = CGRect(x: 7, y: 46, width: 745, height: 929)
+        let target = CGRect(x: 0, y: 38, width: 756, height: 944)
+        for drop in [true, false] {
+            let window = Fixture()
+            window.rect = drop ? work : native
+            let original = window.rect
+            var state = Placements<Fixture>()
+            _ = try state.arrange(.left, window: window, screens: [display], destination: drop ? display : nil,
+                                  gap: 0, mode: .stay, os: ZenOSVersion(15))
+            let snap = try XCTUnwrap(state.snap(window))
+            let check = try XCTUnwrap(snap.check)
+            if drop {
+                XCTAssertEqual(window.rect, target)
+                window.rect = native
+            } else {
+                XCTAssertEqual(window.rect, CGRect(origin: target.origin, size: native.size))
+            }
+            for attempt in 0...3 {
+                guard case .adjust(let next) = check.step(frame: window.rect, attempt: attempt) else { break }
+                _ = try window.apply(next, current: window.rect)
+            }
+            let saved = try XCTUnwrap(state.confirmSnap(snap, frame: window.rect))
+            XCTAssertEqual(saved.result, target)
+            let plan = try XCTUnwrap(HelperLayout(tile: .left, achieved: saved.result, display: display, gap: 0))
+            XCTAssertEqual(plan.cells[1], CGRect(x: 756, y: 38, width: 756, height: 944))
+            XCTAssertNil(try state.arrange(.restore, window: window, screens: [display], gap: 0, mode: .stay))
+            XCTAssertEqual(window.rect, original)
+            XCTAssertNil(state.confirmSnap(snap, frame: target))
+        }
     }
 
     func testDeniedOrStaleWindowAndMissingDisplayDoNotWrite() {
@@ -233,7 +286,7 @@ extension WindowTests {
         XCTAssertNil(try placements.arrange(.left, window: a, screens: [desktop], gap: 0, mode: .stay))
         XCTAssertNil(placements.restoreDelay)
         XCTAssertNil(try placements.verifyRestore(retry: false) { true })
-        XCTAssertEqual(placements.last(a)?.command.tile, .left)
+        XCTAssertEqual(placements.last(a)?.command?.tile, .left)
     }
 }
 

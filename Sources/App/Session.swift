@@ -50,31 +50,46 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
             perform(#selector(smokeTest), with: nil, afterDelay: 0)
             return
         }
+        model.dismissHelper = { [weak self] in self?.engine.cancelHelper() }
+        model.requestThumbnails = { [weak self] in
+            guard let self, self.enabled, !self.context.services.isPreview else { return }
+            self.model.helperThumbnails = true
+            HelperPreviews.request()
+        }
+        if !context.services.isPreview { model.stageManager = HelperSession.stageManager }
         model.reconfigure = { [weak self] in self?.configure() }
         configure()
         refresh = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.enabled else { return }
                 self.context.services.refresh()
+                if !self.context.services.isPreview {
+                    let stage = HelperSession.stageManager
+                    if self.model.stageManager != stage {
+                        self.model.stageManager = stage
+                        self.engine.cancelHelper()
+                    }
+                }
                 if self.configuredTrust != self.context.services.trusted { self.configure() }
             }
         }
     }
 
     private func configure() {
+        engine.cancelHelper()
         edges.stop()
         shortcuts.stop()
         configuredTrust = !context.services.isPreview && ZenPermissions.live.isTrusted
         guard enabled, configuredTrust, model.recording == nil else { return }
-        shortcuts.register(model: model) { [weak self] tile in self?.run(tile) }
+        shortcuts.register(model: model) { [weak self] tile in self?.run(tile, source: .shortcut) }
         if model.drag { edges.start() }
     }
 
-    private func run(_ tile: Tile) {
+    private func run(_ tile: Tile, source: HelperSource = .menu) {
         guard enabled else { return }
         edges.cancel()
         dismiss()
-        engine.perform(tile, gap: model.gap, mode: model.repeatMode) { [weak self] issue in
+        engine.perform(tile, source: source, model: model) { [weak self] issue in
             guard let self, self.enabled else { return }
             self.model.message = issue?.rawValue
             self.status?.button?.toolTip = issue?.rawValue ?? self.product
@@ -108,6 +123,8 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
         refresh?.invalidate()
         refresh = nil
         model.reconfigure = nil
+        model.dismissHelper = nil
+        model.requestThumbnails = nil
         edges.stop()
         shortcuts.stop()
         await engine.stop()
@@ -146,6 +163,7 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
     }
 
     private func present() {
+        engine.cancelHelper()
         let anchor = status?.button?.window
         guard let screen = anchor?.screen ?? NSScreen.main else { return }
         context.services.refresh()
@@ -169,6 +187,7 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
     }
 
     @objc func settings() {
+        engine.cancelHelper()
         dismiss()
         if let request = context.requestSettings { request(); return }
         window?.close()
