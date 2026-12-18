@@ -12,20 +12,42 @@ struct BindingKey: Codable, Hashable {
         12:"Q", 13:"W", 14:"E", 15:"R", 16:"Y", 17:"T", 18:"1", 19:"2", 20:"3", 21:"4",
         22:"6", 23:"5", 24:"=", 25:"9", 26:"7", 27:"−", 28:"8", 29:"0", 30:"]", 31:"O",
         32:"U", 33:"[", 34:"I", 35:"P", 36:"↩", 37:"L", 38:"J", 39:"'", 40:"K", 41:";",
-        42:"\\", 43:",", 44:"/", 45:"N", 46:"M", 47:".", 49:"Space", 50:"`",
+        42:"\\", 43:",", 44:"/", 45:"N", 46:"M", 47:".", 49:"Space", 50:"`", 51:"⌫",
         123:"←", 124:"→", 125:"↓", 126:"↑"
     ]
     static let defaults: [Tile: BindingKey] = {
         let codes: [Tile: Int] = [
-            .left:123, .right:124, .top:126, .bottom:125, .topLeft:12, .topRight:14,
-            .bottomLeft:6, .bottomRight:8, .firstThird:18, .middleThird:19, .lastThird:20,
-            .firstTwo:21, .lastTwo:23, .maximize:36, .center:7, .restore:15, .previous:123, .next:124
+            .left:kVK_LeftArrow, .right:kVK_RightArrow, .top:kVK_UpArrow, .bottom:kVK_DownArrow,
+            .topLeft:kVK_ANSI_U, .topRight:kVK_ANSI_I, .bottomLeft:kVK_ANSI_J, .bottomRight:kVK_ANSI_K,
+            .firstThird:kVK_ANSI_D, .middleThird:kVK_ANSI_F, .lastThird:kVK_ANSI_G,
+            .firstTwo:kVK_ANSI_E, .middleTwo:kVK_ANSI_R, .lastTwo:kVK_ANSI_T,
+            .maximize:kVK_Return, .maximizeHeight:kVK_UpArrow, .larger:kVK_ANSI_Equal, .smaller:kVK_ANSI_Minus,
+            .center:kVK_ANSI_C, .restore:kVK_Delete, .previous:kVK_LeftArrow, .next:kVK_RightArrow
         ]
         return Dictionary(uniqueKeysWithValues: codes.map { tile, code in
-            let extra = (tile == .previous || tile == .next) ? UInt32(cmdKey) : 0
+            let extra = (tile == .previous || tile == .next) ? UInt32(cmdKey)
+                : tile == .maximizeHeight ? UInt32(shiftKey) : 0
             return (tile, BindingKey(code: code, modifiers: standard | extra))
         })
     }()
+
+    // The first preview stored a complete map, with cleared actions omitted.
+    // Migrate only unchanged defaults. Explicit assignments always win a collision.
+    static func upgraded(_ stored: [Tile: BindingKey]) -> [Tile: BindingKey] {
+        let legacy: [Tile: Int] = [.topLeft:12, .topRight:14, .bottomLeft:6, .bottomRight:8,
+                                  .firstThird:18, .middleThird:19, .lastThird:20,
+                                  .firstTwo:21, .lastTwo:23, .center:7, .restore:15]
+        var result = stored
+        for (tile, code) in legacy where stored[tile] == BindingKey(code: code, modifiers: standard) {
+            result[tile] = nil
+        }
+        for tile in Tile.allCases where result[tile] == nil {
+            let added = [Tile.middleTwo, .maximizeHeight, .larger, .smaller].contains(tile)
+            guard added || stored[tile] != nil, let key = defaults[tile], !result.values.contains(key) else { continue }
+            result[tile] = key
+        }
+        return result
+    }
 
     var valid: Bool {
         Self.names[code] != nil && modifiers & UInt32(optionKey | controlKey | cmdKey) != 0 &&
@@ -54,7 +76,7 @@ struct BindingKey: Codable, Hashable {
 final class Model: ObservableObject {
     @Published var gap: Double { didSet { defaults?.set(gap, forKey: "gap") } }
     @Published var drag: Bool { didSet { defaults?.set(drag, forKey: "drag"); reconfigure?() } }
-    @Published var cycle: Bool { didSet { defaults?.set(cycle, forKey: "cycle") } }
+    @Published var repeatMode: RepeatMode { didSet { defaults?.set(repeatMode.rawValue, forKey: "repeatMode") } }
     @Published private(set) var keys: [Tile: BindingKey]
     @Published var conflicts: Set<Tile> = []
     @Published var recording: Tile? { didSet { reconfigure?() } }
@@ -66,11 +88,18 @@ final class Model: ObservableObject {
         self.defaults = defaults
         gap = min(32, max(0, defaults?.double(forKey: "gap") ?? 0))
         drag = defaults?.object(forKey: "drag") as? Bool ?? true
-        cycle = defaults?.object(forKey: "cycle") as? Bool ?? true
+        if let raw = defaults?.string(forKey: "repeatMode"), let mode = RepeatMode(rawValue: raw) {
+            repeatMode = mode
+        } else if let cycle = defaults?.object(forKey: "cycle") as? Bool {
+            repeatMode = cycle ? .sizes : .stay
+        } else { repeatMode = .adjacent }
         if let data = defaults?.data(forKey: "bindings"),
            let stored = try? JSONDecoder().decode([Tile: BindingKey].self, from: data),
            stored.values.allSatisfy({ $0.valid }), Set(stored.values).count == stored.count {
-            keys = stored
+            if defaults?.integer(forKey: "bindingVersion") == 0 {
+                keys = BindingKey.upgraded(stored)
+                persist()
+            } else { keys = stored }
         } else { keys = BindingKey.defaults }
     }
 
@@ -87,8 +116,13 @@ final class Model: ObservableObject {
     }
 
     func reset() { keys = BindingKey.defaults; save() }
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(keys) else { return }
+        defaults?.set(data, forKey: "bindings")
+        defaults?.set(1, forKey: "bindingVersion")
+    }
     private func save() {
-        defaults?.set(try? JSONEncoder().encode(keys), forKey: "bindings")
+        persist()
         message = nil
         recording = nil
     }

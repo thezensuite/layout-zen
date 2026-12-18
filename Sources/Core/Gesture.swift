@@ -16,3 +16,71 @@ public struct DragIntent {
             hypot(dx, dy) >= 4 && hypot(pointer.x-start.x, pointer.y-start.y) >= 4
     }
 }
+
+extension DragIntent {
+    /// Keep the title-bar grab inside the restored window without shifting a left-side grab.
+    public func detachedFrame(moving: CGRect, size: CGSize) -> CGRect {
+        let grip = start.x - original.minX
+        let available = size.width - min(32, size.width / 2)
+        let shift = max(0, min(grip - available, moving.width - size.width))
+        return CGRect(origin: CGPoint(x: moving.minX + shift, y: moving.minY), size: size)
+    }
+}
+
+/// Track the route along one edge. A direct hit on the middle third differs
+/// from sliding into it from an outer third of the same display.
+public struct SnapPath {
+    public private(set) var tile: Tile?
+    public private(set) var screen: Display?
+    private var edge: Edge?
+    private enum Edge { case left, right, bottom }
+
+    public init() {}
+
+    public mutating func update(_ point: CGPoint, screens: [Display]) {
+        let previous = self
+        self = SnapPath()
+        for display in screens {
+            let bounds = display.bounds
+            let x = point.x - bounds.minX, y = point.y - bounds.minY
+            let w = bounds.width, h = bounds.height
+            guard x >= 0, x <= w, y >= 0, y <= h else { continue }
+            screen = display
+            if min(x, w - x) < 25 && min(y, h - y) <= 25 {
+                if y < h / 2 { tile = x < w / 2 ? .topLeft : .topRight }
+                else { tile = x < w / 2 ? .bottomLeft : .bottomRight }
+                return
+            }
+            if min(x, w - x) < 5 {
+                if y <= 150 { tile = .top }
+                else if h - y <= 150 { tile = .bottom }
+                else if h > w {
+                    edge = x < w / 2 ? .left : .right
+                    tile = third(at: y, length: h, previous: previous)
+                } else { tile = x < w / 2 ? .left : .right }
+            } else if y < 5 {
+                tile = .maximize
+            } else if h - y < 5 {
+                if h > w { tile = x < w / 2 ? .left : .right }
+                else {
+                    edge = .bottom
+                    tile = third(at: x, length: w, previous: previous)
+                }
+            }
+            if tile == nil { screen = nil }
+            return
+        }
+    }
+
+    private func third(at offset: CGFloat, length: CGFloat, previous: SnapPath) -> Tile {
+        let width = floor(length / 3)
+        if offset <= width { return .firstThird }
+        if offset > length - width { return .lastThird }
+        guard previous.screen == screen, previous.edge == edge else { return .middleThird }
+        switch previous.tile {
+        case .firstThird, .firstTwo: return .firstTwo
+        case .lastThird, .lastTwo: return .lastTwo
+        default: return .middleThird
+        }
+    }
+}

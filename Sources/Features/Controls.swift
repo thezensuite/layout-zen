@@ -61,13 +61,18 @@ struct PrimaryPanel: View {
             } else {
                 ForEach([[Tile.left, .right, .top, .bottom],
                          [.topLeft, .topRight, .bottomLeft, .bottomRight],
-                         [.firstThird, .middleThird, .lastThird, .firstTwo, .lastTwo]], id: \.self) { row in
+                         [.firstThird, .middleThird, .lastThird, .firstTwo, .middleTwo, .lastTwo]], id: \.self) { row in
                     HStack(spacing: 6) {
                         ForEach(row, id: \.self) { tile in
                             TileButton(tile: tile, shortcut: model.conflicts.contains(tile) ? nil : model.keys[tile]?.label,
                                        perform: perform)
                         }
                     }
+                }
+                HStack {
+                    action(.smaller, "minus")
+                    action(.larger, "plus")
+                    action(.maximizeHeight, "arrow.up.and.down")
                 }
                 HStack {
                     action(.maximize, "arrow.up.left.and.arrow.down.right")
@@ -144,10 +149,14 @@ struct ProductSettings: View {
             Section("Window controls") {
                 Toggle("Drag windows to snap", isOn: $model.drag)
                 if model.drag {
-                    ZenHint("Sides for halves, corners for quarters, top to fill, bottom for thirds. Esc cancels the preview.")
+                    ZenHint("Drag to an edge or corner. Slide from an outer third to the middle for ⅔. Press Esc to cancel.")
                 }
-                Toggle("Cycle left and right widths", isOn: $model.cycle)
-                if model.cycle { ZenHint("Repeat within 1.5 seconds for ½, ⅔, then ⅓.") }
+                Picker("Repeated shortcuts", selection: $model.repeatMode) {
+                    ForEach(RepeatMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                ZenHint(model.repeatMode.hint)
             }
             if model.drag {
                 ZenHint("If two previews appear, turn off macOS drag tiling in System Settings → Desktop & Dock.")

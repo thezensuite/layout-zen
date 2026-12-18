@@ -11,11 +11,12 @@ final class EdgeMonitor {
     private var escape: Any?
     private var generation = 0
     private var pressed = false
+    private var observedDrag = false
     private var confirmed = false
     private var screens = [Display]()
     private var height: CGFloat = 0
     private var lastProbe = -Double.infinity
-    private var pending: (Tile, Display)?
+    private var path = SnapPath()
     private let model: Model
 
     init(engine: WindowEngine, model: Model) {
@@ -57,8 +58,9 @@ final class EdgeMonitor {
         if let escape { NSEvent.removeMonitor(escape) }
         escape = nil
         pressed = false
+        observedDrag = false
         confirmed = false
-        pending = nil
+        path = SnapPath()
         preview.orderOut(nil)
         engine.clearDrag()
     }
@@ -71,32 +73,38 @@ final class EdgeMonitor {
             height = primary.frame.maxY
             pressed = true
             lastProbe = -.infinity
-            engine.startDrag(pointer)
+            engine.startDrag(event.cgEvent?.location ?? pointer)
             return
         }
         guard pressed else { return }
-        let p = pointer
+        let p = event.cgEvent?.location ?? pointer
+        let previous = path
+        path.update(p, screens: screens)
         if event.type == .leftMouseUp {
             defer { cancel() }
-            guard let (tile, screen) = zone(p), screens == Display.connected else { return }
-            engine.perform(tile, gap: model.gap, cycle: false, drop: (screen, p)) { [weak self] issue in
+            guard observedDrag, screens == Display.connected else { return }
+            engine.release(at: p, path: path, gap: model.gap) { [weak self] issue in
                 self?.model.message = issue?.rawValue
             }
             return
         }
+        observedDrag = true
         if escape == nil {
             escape = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 if e.keyCode == 53 { self?.cancel() }
             }
         }
-        if confirmed { update(p); return }
+        if confirmed {
+            if previous.tile != path.tile || previous.screen != path.screen { update() }
+            return
+        }
         guard event.timestamp - lastProbe > 0.045 else { return }
         lastProbe = event.timestamp
         let token = generation
         engine.checkDrag(p) { [weak self] moved in
             guard let self, self.generation == token, moved else { return }
             self.confirmed = true
-            self.update(self.pointer)
+            self.update()
         }
     }
 
@@ -105,21 +113,12 @@ final class EdgeMonitor {
         CGEvent(source: nil)?.location ?? CGPoint(x: NSEvent.mouseLocation.x, y: height - NSEvent.mouseLocation.y)
     }
 
-    private func zone(_ point: CGPoint) -> (Tile, Display)? {
-        for s in screens {
-            if let tile = Tile.edge(at: point, screen: s.bounds) { return (tile, s) }
-        }
-        return nil
-    }
-
-    private func update(_ point: CGPoint) {
-        guard let (tile, screen) = zone(point) else {
-            if pending != nil { preview.orderOut(nil); pending = nil }
+    private func update() {
+        guard let tile = path.tile, let screen = path.screen,
+              let frame = tile.target(in: screen.work, current: screen.work, gap: model.gap) else {
+            preview.orderOut(nil)
             return
         }
-        guard pending?.0 != tile || pending?.1 != screen,
-              let frame = tile.target(in: screen.work, current: screen.work, gap: model.gap) else { return }
-        pending = (tile, screen)
         preview.setFrame(Display.flip(frame, height: height), display: true)
         preview.orderFrontRegardless()
     }

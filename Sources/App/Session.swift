@@ -74,15 +74,15 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
         shortcuts.stop()
         configuredTrust = !context.services.isPreview && ZenPermissions.live.isTrusted
         guard enabled, configuredTrust, model.recording == nil else { return }
-        shortcuts.register(model: model) { [weak self] tile in self?.run(tile, keyboard: true) }
+        shortcuts.register(model: model) { [weak self] tile in self?.run(tile) }
         if model.drag { edges.start() }
     }
 
-    private func run(_ tile: Tile, keyboard: Bool = false) {
+    private func run(_ tile: Tile) {
         guard enabled else { return }
         edges.cancel()
         dismiss()
-        engine.perform(tile, gap: model.gap, cycle: keyboard && model.cycle) { [weak self] issue in
+        engine.perform(tile, gap: model.gap, mode: model.repeatMode) { [weak self] issue in
             guard let self, self.enabled else { return }
             self.model.message = issue?.rawValue
             self.status?.button?.toolTip = issue?.rawValue ?? self.product

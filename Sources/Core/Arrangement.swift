@@ -5,23 +5,16 @@ import Foundation
 public struct Arrangement {
     public let original: CGRect
     public let result: CGRect
-    let action: Tile
-    let timestamp: TimeInterval
+    public let command: LayoutCommand
 
-    public init(original: CGRect, result: CGRect, action: Tile, timestamp: TimeInterval) {
+    public init(original: CGRect, result: CGRect, command: LayoutCommand) {
         self.original = original
         self.result = result
-        self.action = action
-        self.timestamp = timestamp
+        self.command = command
     }
 
     public func baseline(before frame: CGRect) -> CGRect {
         result == frame ? original : frame
-    }
-
-    public func repeatKey(_ key: Tile, frame: CGRect, now: TimeInterval) -> Tile {
-        guard frame == result, now >= timestamp, now - timestamp < 1.5 else { return key }
-        return key.cycled(after: action)
     }
 
     public func restored(on screens: [Display], fallback: Display) -> CGRect {

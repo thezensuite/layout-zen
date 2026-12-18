@@ -1,3 +1,4 @@
+import LayoutZenCore
 import ZenCompatibility
 import SwiftUI
 import XCTest
@@ -21,6 +22,21 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    // Report every mismatched view in a single run. If the light comparison stopped
+    // early, also include the dark render for review without changing the reference.
+    @MainActor private func check(_ view: some View, name: String, directory: URL) {
+        let env = ProcessInfo.processInfo.environment
+        do {
+            try ZenSnapshot.verify(view, name: name, directory: directory, record: env["ZEN_RECORD_SNAPSHOTS"] == "1")
+        } catch {
+            XCTFail("\(name): \(error)")
+            if let output = env["ZEN_SNAPSHOT_OUTPUT"], !output.isEmpty {
+                let file = URL(fileURLWithPath: output).appendingPathComponent(name + "-dark.png")
+                XCTAssertNoThrow(try ZenSnapshot.render(view, dark: true).write(to: file))
+            }
+        }
+    }
+
     @MainActor func testSettingsInBothAppearances() throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("References")
@@ -28,8 +44,7 @@ final class SettingsTests: XCTestCase {
         let services = ZenServices(previewLogin: .off, trusted: false, updates: .unavailable)
         for tab in [ZenSection.primary, .secondary, .system] {
             let view = ProductSettings(model: model, services: services, initial: tab)
-            try ZenSnapshot.verify(view, name: tab.rawValue, directory: dir,
-                                   record: ProcessInfo.processInfo.environment["ZEN_RECORD_SNAPSHOTS"] == "1")
+            check(view, name: tab.rawValue, directory: dir)
         }
     }
 
@@ -41,9 +56,8 @@ final class SettingsTests: XCTestCase {
             // macOS 15 reports a 1 pt difference in fitting height on CI.
             // Pad the test canvas and let taller panels keep their natural height.
             let view = PrimaryPanel(model: Model(), services: services, perform: { _ in }, settings: {})
-                .frame(minHeight: enabled ? 332 : 112, alignment: .top)
-            try ZenSnapshot.verify(view, name: enabled ? "panel" : "permission", directory: dir,
-                                   record: ProcessInfo.processInfo.environment["ZEN_RECORD_SNAPSHOTS"] == "1")
+                .frame(minHeight: enabled ? 360 : 112, alignment: .top)
+            check(view, name: enabled ? "panel" : "permission", directory: dir)
         }
     }
 
@@ -52,8 +66,8 @@ final class SettingsTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         let model = Model(defaults: defaults)
-        XCTAssertEqual(model.keys.count, 18)
-        XCTAssertEqual(Set(model.keys.values).count, 18)
+        XCTAssertEqual(model.keys.count, 22)
+        XCTAssertEqual(Set(model.keys.values).count, 22)
         XCTAssertTrue(model.keys.values.allSatisfy { $0.valid })
         let first = model.keys[.left]
         model.assign(model.keys[.right], to: .left)
@@ -85,6 +99,68 @@ final class SettingsTests: XCTestCase {
         for x: CGFloat in [-900, -450, 0] {
             let frame = Placement.panel(CGSize(width: 310, height: 120), anchor: x, area: screen)
             XCTAssertTrue(screen.contains(frame))
+        }
+    }
+}
+
+final class ShortcutTests: XCTestCase {
+    @MainActor func testAllRecommendedShortcuts() {
+        let expected: [Tile: String] = [
+            .left:"⌃⌥←", .right:"⌃⌥→", .top:"⌃⌥↑", .bottom:"⌃⌥↓",
+            .topLeft:"⌃⌥U", .topRight:"⌃⌥I", .bottomLeft:"⌃⌥J", .bottomRight:"⌃⌥K",
+            .firstThird:"⌃⌥D", .middleThird:"⌃⌥F", .lastThird:"⌃⌥G",
+            .firstTwo:"⌃⌥E", .middleTwo:"⌃⌥R", .lastTwo:"⌃⌥T",
+            .center:"⌃⌥C", .restore:"⌃⌥⌫", .larger:"⌃⌥=", .smaller:"⌃⌥−",
+            .maximize:"⌃⌥↩", .maximizeHeight:"⌃⌥⇧↑", .previous:"⌃⌥⌘←", .next:"⌃⌥⌘→"
+        ]
+        let model = Model()
+        XCTAssertEqual(model.keys.mapValues(\.label), expected)
+        XCTAssertEqual(model.repeatMode, .adjacent)
+    }
+
+    @MainActor func testUpgradeRespectsExplicitKeysClearsAndConflicts() throws {
+        let domain = "test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let old: [Tile: BindingKey] = [
+            .topLeft: BindingKey(code: 12, modifiers: BindingKey.standard),
+            .bottomRight: BindingKey(code: 8, modifiers: BindingKey.standard),
+            .restore: BindingKey(code: 15, modifiers: BindingKey.standard),
+            .left: BindingKey(code: 32, modifiers: BindingKey.standard),
+            .center: BindingKey(code: 24, modifiers: BindingKey.standard)
+        ]
+        defaults.set(try JSONEncoder().encode(old), forKey: "bindings")
+        defaults.set(true, forKey: "cycle")
+        let model = Model(defaults: defaults)
+        XCTAssertEqual(model.repeatMode, .sizes)
+        XCTAssertEqual(model.keys[.left]?.label, "⌃⌥U")
+        XCTAssertNil(model.keys[.topLeft])
+        XCTAssertNil(model.keys[.topRight])
+        XCTAssertNil(model.keys[.larger])
+        XCTAssertEqual(model.keys[.bottomRight]?.label, "⌃⌥K")
+        XCTAssertEqual(model.keys[.restore]?.label, "⌃⌥⌫")
+        XCTAssertEqual(model.keys[.middleTwo]?.label, "⌃⌥R")
+        XCTAssertEqual(Set(model.keys.values).count, model.keys.count)
+        model.assign(nil, to: .middleTwo)
+        model.assign(old[.topLeft], to: .topLeft)
+        model.repeatMode = .opposite
+        let reopened = Model(defaults: defaults)
+        XCTAssertEqual(reopened.keys, model.keys)
+        XCTAssertEqual(reopened.repeatMode, .opposite)
+        reopened.reset()
+        XCTAssertEqual(Model(defaults: defaults).keys, BindingKey.defaults)
+    }
+
+    @MainActor func testLegacyRepeatOffAndAllPreferencesRoundTrip() throws {
+        let domain = "test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(false, forKey: "cycle")
+        let model = Model(defaults: defaults)
+        XCTAssertEqual(model.repeatMode, .stay)
+        for mode in RepeatMode.allCases {
+            model.repeatMode = mode
+            XCTAssertEqual(Model(defaults: defaults).repeatMode, mode)
         }
     }
 }

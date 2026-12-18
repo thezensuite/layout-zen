@@ -11,21 +11,49 @@ Open LayoutZen and choose **Enable Accessibility…** in its menu bar panel. All
 
 Click the menu bar icon for a visual layout picker. Escape closes the panel. Press ⌘, in the panel or right-click the icon for Settings. Actions apply to the focused standard window. A fixed-size app, a full-screen window or an app with a minimum width can limit the result.
 
-| Arrange | Default keys | Drag destination |
-| --- | --- | --- |
-| Left, right, top or bottom half | ⌃⌥ and an arrow | Left or right edge for side halves |
-| Top left, top right, bottom left, bottom right | ⌃⌥ and Q, E, Z, C | Corresponding corner |
-| Left, middle or right third | ⌃⌥ and 1, 2, 3 | Respective third of the bottom edge |
-| Left or right two thirds | ⌃⌥ and 4, 5 | Use the panel or shortcut |
-| Maximize within the work area | ⌃⌥ Return | Top edge |
-| Center | ⌃⌥ X | Use the panel or shortcut |
-| Restore the original frame | ⌃⌥ R | Use the panel or shortcut |
-| Previous or next display | ⌃⌥⌘ and left or right | Use the panel or shortcut |
+### Default shortcuts
 
-- **Layouts** controls window spacing (0–32 pt), edge dragging, and width cycling. Repeat the left or right shortcut within 1.5 seconds for half, two thirds and one third. Restore keeps the original frame across consecutive placements in this session, for up to 80 windows.
-- Drag a title bar to an edge to preview the destination. Move away or press Esc to cancel snapping. On macOS 15 and later, if two previews appear, turn off the competing macOS tiling options in Desktop & Dock or disable this app's drag feature. LayoutZen never writes system tiling settings.
-- **Shortcuts** records a key with Control, Option or Command. Add Shift if desired. Click × to clear a shortcut. A warning means macOS refused a registration. Try another combination. Letter labels follow physical US keyboard positions.
-- **System** contains login and permission controls. Update checks stay disabled until the first signed release.
+The 22 defaults follow the [Recommended shortcuts in Rectangle 2.0.6](https://github.com/rxhanson/Rectangle/blob/v2.0.6/Rectangle/WindowAction/WindowAction.swift#L729-L757). Hold Control and Option (⌃⌥) with the keys below. Thirds run from left to right on a landscape display and from top to bottom on a portrait display.
+
+| Action | Keys with ⌃⌥ |
+| --- | --- |
+| Left, right, top or bottom half | ←, →, ↑, ↓ |
+| Top left, top right, bottom left, bottom right | U, I, J, K |
+| First, middle or last third | D, F, G |
+| First, center or last two thirds | E, R, T |
+| Maximize within the work area | Return |
+| Maximize height, keeping the current width | Shift + ↑ |
+| Larger or smaller in 30 pt steps | =, − |
+| Center | C |
+| Restore the original frame | Delete (⌫) |
+| Previous or next display | Command + ←, → |
+
+In **Shortcuts**, record a key with Control, Option or Command. Add Shift if desired. Click × to clear a shortcut. A warning means macOS refused a registration. Letter labels follow physical US keyboard positions. When upgrading from the earlier preview, custom and cleared bindings take priority. If a custom key occupies a new default, the new action stays unassigned. Reset All restores the table above.
+
+### Repeat a shortcut
+
+In **Layouts**, choose what happens when you repeat a command. Repeats use the most recent placement of the same window, with no timer. Moving or resizing a window manually starts a new sequence. Restore remembers the original frame across placements for up to 80 windows in this session.
+
+- **Move to adjacent display** is the default. Press ⌃⌥→ to use the right half. Press again to land on the left half of the next display. A single display keeps the original half. The up and down shortcuts follow vertically stacked displays.
+- **Cycle sizes** changes halves and corner widths from ½ to ⅔ to ⅓. **Move, then cycle sizes** starts cycling at the last display edge.
+- **Cycle displays** repeats the layout on the next display. **Cycle corners and sizes** steps through corner positions and changes the size of halves. **Switch sides** alternates opposite halves on one screen.
+- **Keep the same layout** disables repeat sequences. Otherwise, D and G with ⌃⌥ step through the thirds in opposite directions and E and T alternate the outer two-thirds positions. In Cycle displays mode, changing displays takes precedence.
+
+### Drag a window
+
+Drag a title bar until the pointer reaches a target. Release to accept the preview, move away to clear it or press Esc to cancel. Drag a placed window away to recover its previous size under the pointer.
+
+| Pointer location | Landscape | Portrait |
+| --- | --- | --- |
+| Corner | Corresponding quarter | Corresponding quarter |
+| Top edge | Maximize | Maximize |
+| Side just below or above a corner | Top or bottom half | Top or bottom half |
+| Remaining side edge | Left or right half | Top, middle or bottom third |
+| Bottom edge | Left, middle or right third | Left or right half |
+
+Slide from an outer third along the same edge into the middle to cover two thirds. Going straight to the middle gives just the middle third. **Layouts** controls drag snapping and the gap between windows (0–32 pt). On macOS 15 and later, if two previews appear, turn off the competing macOS tiling options in Desktop & Dock or disable this app's drag feature. LayoutZen never writes system tiling settings.
+
+**System** contains login and permission controls. Update checks stay disabled until the first signed release.
 
 ## Build and test
 

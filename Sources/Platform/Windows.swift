@@ -1,14 +1,14 @@
 import AppKit
 import LayoutZenCore
 import ZenCompatibility
+import os
 
 extension Display {
     @MainActor static var connected: [Display] {
         let screens = NSScreen.screens
         guard let height = screens.first?.frame.maxY else { return [] }
-        return screens.map { Display(bounds: flip($0.frame, height: height),
-                                     work: flip($0.visibleFrame, height: height)) }
-            .sorted { ($0.bounds.minX, $0.bounds.minY) < ($1.bounds.minX, $1.bounds.minY) }
+        return Display.ordered(screens.map { Display(bounds: flip($0.frame, height: height),
+                                     work: flip($0.visibleFrame, height: height)) })
     }
 }
 
@@ -110,71 +110,103 @@ protocol ArrangedWindow: Equatable {
     func apply(_ target: CGRect, current: CGRect) throws -> CGRect
 }
 
+/// Only the worker queue may access these AX references and placement histories.
+private final class WindowState: @unchecked Sendable {
+    var placements = Placements<WindowRef>()
+    var drag: (window: WindowRef, intent: DragIntent, baseline: CGRect)?
+    var moved = false
+
+    func confirm(_ pointer: CGPoint) -> Bool {
+        guard !moved, let drag, let frame = try? drag.window.frame() else { return moved }
+        moved = drag.intent.movedWindow(frame, pointer: pointer)
+        return moved
+    }
+}
+
+@MainActor
 final class WindowEngine {
-    private var placements = Placements<WindowRef>()
-    private var drag: (WindowRef, DragIntent)?
-    private var moved = false
-    private var probing = false
-    private var busy = false
+    private let state = WindowState()
     private let worker = DispatchQueue(label: "Window arrangement", qos: .userInitiated)
+    private var activeDrag: OSAllocatedUnfairLock<Bool>?
+    private var probing = false
+    private var pending = 0
+    private let running = OSAllocatedUnfairLock(initialState: true)
 
-    @MainActor func startDrag(_ point: CGPoint) {
-        guard !busy else { return }
-        worker.async {
-            self.drag = nil
-            self.moved = false
-            if let w = WindowRef.under(point), let frame = try? w.frame(), frame.contains(point) {
-                self.drag = (w, DragIntent(original: frame, start: point))
-            }
+    func startDrag(_ point: CGPoint) {
+        let active = OSAllocatedUnfairLock(initialState: true)
+        activeDrag = active
+        worker.async { [state] in
+            state.drag = nil
+            state.moved = false
+            guard active.withLock({ $0 }), let w = WindowRef.under(point),
+                  let frame = try? w.frame(), frame.contains(point) else { return }
+            let baseline = state.placements.last(w)?.baseline(before: frame) ?? frame
+            state.drag = (w, DragIntent(original: frame, start: point), baseline)
         }
     }
 
-    @MainActor func checkDrag(_ point: CGPoint, completion: @escaping @MainActor (Bool) -> Void) {
-        guard !probing && !busy else { return }
+    func checkDrag(_ point: CGPoint, completion: @escaping @MainActor (Bool) -> Void) {
+        guard !probing, let active = activeDrag else { return }
         probing = true
-        worker.async {
-            if let (w, intent) = self.drag, !self.moved, let r = try? w.frame() {
-                self.moved = intent.movedWindow(r, pointer: point)
+        worker.async { [state] in
+            let moved = active.withLock { $0 } && state.confirm(point)
+            if moved, let drag = state.drag {
+                try? state.placements.detach(drag.window, intent: drag.intent, whileActive: { active.withLock { $0 } })
             }
-            let result = self.moved
-            DispatchQueue.main.async { self.probing = false; completion(result) }
+            DispatchQueue.main.async { self.probing = false; completion(moved) }
         }
     }
 
-    @MainActor func clearDrag() { worker.async { self.drag = nil; self.moved = false } }
+    func clearDrag() {
+        activeDrag?.withLock { $0 = false }
+        activeDrag = nil
+        worker.async { [state] in state.drag = nil; state.moved = false }
+    }
 
-    @MainActor func perform(_ action: Tile, gap: CGFloat, cycle: Bool, drop: (Display, CGPoint)? = nil,
-                            completion: @escaping @MainActor (WindowIssue?) -> Void) {
-        guard !busy else { return }
-        busy = true
+    func release(at point: CGPoint, path: SnapPath, gap: CGFloat,
+                 completion: @escaping @MainActor (WindowIssue?) -> Void) {
+        worker.async { [state, running] in
+            guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else { return }
+            do {
+                if let tile = path.tile, let screen = path.screen {
+                    let issue = try state.placements.arrange(tile, window: drag.window, screens: [screen],
+                        destination: screen, original: drag.baseline, gap: gap, mode: .stay)
+                    DispatchQueue.main.async { completion(issue) }
+                } else {
+                    // A quick pull may have ended before the first probe finished.
+                    try state.placements.detach(drag.window, intent: drag.intent, whileActive: { running.withLock { $0 } })
+                }
+            } catch {
+                let issue = error as? WindowIssue ?? .unavailable
+                DispatchQueue.main.async { completion(issue) }
+            }
+        }
+    }
+
+    func perform(_ action: Tile, gap: CGFloat, mode: RepeatMode,
+                 completion: @escaping @MainActor (WindowIssue?) -> Void) {
+        // Preserve fast repeated presses in order, but bound the backlog for unresponsive apps.
+        guard pending < 8 else { return }
+        pending += 1
         let screens = Display.connected
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-        worker.async {
-            let issueResult: WindowIssue?
+        worker.async { [state, running] in
+            guard running.withLock({ $0 }) else { return }
+            let result: WindowIssue?
             do {
-                let window: WindowRef
-                var original: CGRect?
-                if let (_, pointer) = drop {
-                    guard let (ref, intent) = self.drag, try self.moved || intent.movedWindow(ref.frame(), pointer: pointer)
-                    else { DispatchQueue.main.async { self.busy = false }; return }
-                    window = ref
-                    original = intent.original
-                } else {
-                    window = try WindowRef.focused(pid: pid)
-                }
-                issueResult = try self.placements.arrange(action, window: window, screens: screens, destination: drop?.0,
-                                         original: original, gap: gap, cycle: cycle)
-            } catch let issue as WindowIssue { issueResult = issue }
-              catch { issueResult = .unavailable }
-            DispatchQueue.main.async { self.busy = false; completion(issueResult) }
+                let window = try WindowRef.focused(pid: pid)
+                result = try state.placements.arrange(action, window: window, screens: screens, gap: gap, mode: mode)
+            } catch { result = error as? WindowIssue ?? .unavailable }
+            DispatchQueue.main.async { self.pending -= 1; completion(result) }
         }
     }
 
-    @MainActor func stop() async {
+    func stop() async {
+        running.withLock { $0 = false }
+        clearDrag()
         await withCheckedContinuation { continuation in
-            worker.async {
-                self.placements = Placements()
-                self.drag = nil
+            worker.async { [state] in
+                state.placements = Placements()
                 continuation.resume()
             }
         }
@@ -185,39 +217,53 @@ final class WindowEngine {
 struct Placements<Window: ArrangedWindow> {
     private var history: [(window: Window, placement: Arrangement)] = []
 
-    mutating func arrange(_ action: Tile, window: Window, screens: [Display], destination: Display? = nil,
-                          original: CGRect? = nil, gap: CGFloat, cycle: Bool) throws -> WindowIssue? {
+    func last(_ window: Window) -> Arrangement? {
+        history.last { $0.window == window }?.placement
+    }
+
+    mutating func detach(_ window: Window, intent: DragIntent, whileActive: () -> Bool) throws {
+        guard let saved = last(window), saved.result == intent.original,
+              saved.original.size != intent.original.size else { return }
         try window.validate()
         let frame = try window.frame()
-        let previous = history.last { $0.window == window }?.placement
-        guard let screen = destination ?? Display.containing(frame, in: screens) else { throw WindowIssue.focus }
-        var tile = action
-        let now = ProcessInfo.processInfo.systemUptime
-        if cycle, destination == nil, let previous {
-            tile = previous.repeatKey(action, frame: frame, now: now)
+        guard frame.size == intent.original.size, whileActive() else { return }
+        let target = intent.detachedFrame(moving: frame, size: saved.original.size)
+        _ = try window.apply(target, current: frame)
+        history.removeAll { $0.window == window }
+    }
+
+    mutating func arrange(_ action: Tile, window: Window, screens: [Display], destination: Display? = nil,
+                          original: CGRect? = nil, gap: CGFloat, mode: RepeatMode) throws -> WindowIssue? {
+        try window.validate()
+        let frame = try window.frame()
+        let previous = last(window)
+        guard var screen = destination ?? Display.containing(frame, in: screens) else { throw WindowIssue.focus }
+        var command = LayoutCommand(action)
+        if destination == nil, let previous, previous.result == frame {
+            (command, screen) = previous.command.repeated(action, mode: mode, on: screen, among: screens)
         }
         let target: CGRect
-        switch tile {
+        switch command.tile {
         case .restore:
             guard let previous else { throw WindowIssue.missing }
             target = previous.restored(on: screens, fallback: screen)
         case .next, .previous:
-            guard let other = screen.neighbor(in: screens, forward: tile == .next) else { throw WindowIssue.single }
-            target = screen.moved(frame, to: other)
+            guard let other = screen.neighbor(in: screens, forward: action == .next) else { throw WindowIssue.single }
+            target = screen.moved(frame, to: other, gap: gap)
         default:
-            guard let r = tile.target(in: screen.work, current: frame, gap: gap) else { throw WindowIssue.fixed }
+            guard let r = command.tile.target(in: screen.work, current: frame, gap: gap, split: command.split)
+            else { throw WindowIssue.fixed }
             target = r
         }
         let before = original ?? frame
         let saved = previous?.baseline(before: before) ?? before
-        let final = try window.apply(target, current: frame)
+        let final = target == frame ? frame : try window.apply(target, current: frame)
         let exact = abs(final.width-target.width) <= 2 && abs(final.height-target.height) <= 2 &&
             abs(final.minX-target.minX) <= 2 && abs(final.minY-target.minY) <= 2
         history.removeAll { $0.window == window }
-        if tile != .restore || !exact {
+        if action != .restore || !exact {
             if history.count >= 80 { history.removeFirst() }
-            let placement = Arrangement(original: tile == .restore ? target : saved,
-                                        result: final, action: tile, timestamp: now)
+            let placement = Arrangement(original: action == .restore ? target : saved, result: final, command: command)
             history.append((window, placement))
         }
         return exact ? nil : .constrained
