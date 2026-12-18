@@ -1,0 +1,14 @@
+name: LayoutZen published
+on:
+  release:
+    types: [published]
+
+# Release events run on tags. Only the downstream protected main workflow
+# can sign a plugin, after independently checking the release and source.
+permissions: {}
+jobs:
+  published:
+    if: github.repository == 'thezensuite/layout-zen' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Stable release published"
