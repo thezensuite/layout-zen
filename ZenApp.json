@@ -1,0 +1,12 @@
+{
+  "product": "LayoutZen",
+  "module": "LayoutZenModule",
+  "repository": "thezensuite/layout-zen",
+  "bundleID": "com.thezensuite.LayoutZen",
+  "primaryTab": "Layouts",
+  "secondaryTab": "Shortcuts",
+  "symbol": "split",
+  "minimumSystem": "14.0",
+  "capabilities": ["login", "accessibility", "globalShortcut"],
+  "shortcut": "⌃⌥←"
+}
