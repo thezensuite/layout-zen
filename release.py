@@ -72,10 +72,14 @@ def files(version):
 def info(folder):
     p = plistlib.loads((folder / "Info.plist").read_bytes())
     require(p["CFBundleName"] == APP and p["CFBundleExecutable"] == APP, "Wrong app")
+    require(p["CFBundleIdentifier"] == "com.thezensuite.LayoutZen", "Wrong update identity")
     require(p["SUFeedURL"] == BASE + "/releases/latest/download/appcast.xml", "Wrong update URL")
-    require(len(base64.b64decode(p["SUPublicEDKey"], validate=True)) == 32 and all(p[k] for k in (
-        "SURequireSignedFeed", "SURequireFeedBundleIdentifier", "SUVerifyUpdateBeforeExtraction"
+    require(len(base64.b64decode(p["SUPublicEDKey"], validate=True)) == 32 and all(p[k] is True for k in (
+        "SURequireSignedFeed", "SURequireFeedBundleIdentifier", "SUVerifyUpdateBeforeExtraction",
+        "SUEnableAutomaticChecks", "SUAutomaticallyUpdate"
     )), "Invalid Sparkle settings")
+    require(p["SUScheduledCheckInterval"] == 86400 and p["SUEnableSystemProfiling"] is False,
+            "Expected daily checks without system profiling")
     return p
 
 
@@ -135,29 +139,36 @@ def verify(folder, p):
             and enclosure.get("length") == str((folder / dmg).stat().st_size)
             and enclosure.get("url") == f"{BASE}/releases/download/v{version}/{dmg}",
             "Wrong download URL, size or missing signature")
+    return enclosure.get(SPARKLE + "edSignature")
 
 
-def build(version):
-    # Copy only tracked files. Rehearsals never change source files or existing DMGs.
-    with tempfile.TemporaryDirectory(prefix=f"{APP}-release-") as tmp:
-        src = Path(tmp)
-        git("checkout-index", "--all", f"--prefix={src}/")
-        p = bump(src, version)
-        for cfg in ("debug", "release"):
-            run("swift", "test", "-c", cfg, cwd=src)
-        run("./build.sh", *(["dev"] if UNIVERSAL else []), cwd=src)
-        # sign-release.sh checks the Keychain public key and verifies both signatures.
-        run("./sign-release.sh", cwd=src)
-        dist = src / "dist"
-        verify(dist, p)
-        dmg = dist / files(version)[0]
-        run("hdiutil", "verify", "-quiet", dmg)
-        mount = src / "mount"
+def verify_distribution(out, p, signature):
+    tools = next((ROOT / ".build/artifacts").glob("*/Sparkle/bin"), None)
+    require(tools is not None, "Resolve the pinned Sparkle package before publishing")
+    account = p["CFBundleIdentifier"]
+    require(run(tools / "generate_keys", "--account", account, "-p", capture=True) == p["SUPublicEDKey"],
+            "Sparkle public key mismatch")
+    dmg, _, feed = files(p[VERSION])
+    check = (tools / "sign_update", "--account", account, "--verify")
+    run(*check, out / feed)
+    run(*check, out / dmg, signature)
+    verify_payload(out / dmg, p, notarized=True, src=ROOT)
+
+
+def verify_payload(dmg, p, *, notarized, src):
+    run("hdiutil", "verify", "-quiet", dmg)
+    if notarized:
+        run("./notarize.sh", "verify-image", dmg)
+    with tempfile.TemporaryDirectory() as tmp:
+        mount = Path(tmp) / "mount"
         mount.mkdir()
-        run("hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
+        run("hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg)
         try:
             app = mount / f"{APP}.app"
-            run("codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
+            if notarized:
+                run("./notarize.sh", "verify-app", app)
+            else:
+                run("codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
             require(info(app / "Contents") == p, "Wrong app metadata inside DMG")
             resources = app / "Contents/Resources"
             for original, name in [(src / "LICENSE", "LICENSE.txt"),
@@ -171,6 +182,23 @@ def build(version):
                     f"Wrong architectures {archs}")
         finally:
             run("hdiutil", "detach", "-quiet", mount)
+
+
+def build(version, *, notarized):
+    # Copy only tracked files. Rehearsals never change source files or existing DMGs.
+    with tempfile.TemporaryDirectory(prefix=f"{APP}-release-") as tmp:
+        src = Path(tmp)
+        git("checkout-index", "--all", f"--prefix={src}/")
+        p = bump(src, version)
+        for cfg in ("debug", "release"):
+            run("swift", "test", "-c", cfg, "-j", "2", cwd=src)
+        mode = "release" if notarized else "dev"
+        run("./build.sh", mode, cwd=src)
+        # The Sparkle signature and checksum must cover the final stapled bytes.
+        run("./sign-release.sh", mode, cwd=src)
+        dist = src / ("dist/release" if notarized else "dist")
+        verify(dist, p)
+        verify_payload(dist / files(version)[0], p, notarized=notarized, src=src)
         dest = ROOT / "dist/releases"
         dest.mkdir(parents=True, exist_ok=True)
         out = Path(tempfile.mkdtemp(dir=dest, prefix=f"v{version}-"))
@@ -199,9 +227,11 @@ def check_remote():
 def wait_for_build(commit, branch):
     deadline = time.monotonic() + 45 * 60
     while time.monotonic() < deadline:
-        runs = api(f"actions/workflows/build.yml/runs?event=push&head_sha={commit}")
+        runs = api(f"actions/workflows/build.yml/runs?head_sha={commit}")
         match = next((r for r in runs["workflow_runs"]
-                      if r["head_sha"] == commit and r["head_branch"] == branch), None)
+                      if r["head_sha"] == commit and r["head_branch"] == branch
+                      and r["event"] in ("pull_request", "workflow_dispatch")
+                      and (r.get("head_repository") or {}).get("full_name") == REPO), None)
         if match and match["status"] == "completed":
             require(match["conclusion"] == "success", f"Build failed. See {match['html_url']}")
             return
@@ -236,7 +266,8 @@ def delays():
 
 def matches_previous(previous):
     if previous == "v0.0.0":
-        return not any(not release["draft"] for release in api("releases?per_page=100"))
+        return not any(not release["draft"] and not release["prerelease"]
+                       for release in api("releases?per_page=100"))
     return api("releases/latest")["tag_name"] == previous
 
 
@@ -279,9 +310,11 @@ def publish(out, state):
     require(clean_head() == commit and check_remote() == branch, "Checkout changed")
     p = info(ROOT)
     require(p[VERSION] == version and state["repository"] == REPO, "Wrong release state")
-    verify(out, p)
+    signature = verify(out, p)
     for filename in (*files(version), "notes.md"):
         require(digest(out / filename) == state["hashes"][filename], f"Changed {filename}")
+    # Also check saved artifacts on --resume, before any push or publication.
+    verify_distribution(out, p, signature)
 
     created = out / "draft-created"
     release = release_for(tag)
@@ -327,7 +360,9 @@ def publish(out, state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", nargs="?", help="patch, minor, major or a higher X.Y.Z")
-    parser.add_argument("--publish", action="store_true", help="Push, fast-forward main and publish")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--publish", action="store_true", help="Notarize, push, fast-forward main and publish")
+    mode.add_argument("--notarize", action="store_true", help="Submit to Apple without publishing")
     parser.add_argument("--notes", type=Path, help="English Markdown release notes")
     parser.add_argument("--resume", type=Path, help="Retry an interrupted publication from its output folder")
     args = parser.parse_args()
@@ -335,11 +370,14 @@ def main():
         require(args.publish and not args.version and not args.notes, "Use --publish --resume DIR")
         out = args.resume.resolve()
         require(out.parent == (ROOT / "dist/releases").resolve(), "Wrong release directory")
+        run("./notarize.sh", "check")
         publish(out, json.loads((out / "release.json").read_text()))
         return
 
     require(args.version and args.publish == bool(args.notes),
             "Supply a version. Publishing requires both --publish and --notes FILE.")
+    if args.notarize or args.publish:
+        run("./notarize.sh", "check")
     before = clean_head()
     original = info(ROOT)
     spec = json.loads((ROOT / "ZenApp.json").read_text())
@@ -358,7 +396,7 @@ def main():
                 not git("ls-remote", "origin", f"refs/tags/v{version}"), "Release or tag already exists")
     print(f"Building {APP} {version} from {before}", flush=True)
     run(sys.executable, "-B", "Tests/test_release.py")
-    out = build(version)
+    out = build(version, notarized=args.notarize or args.publish)
     require(clean_head() == before, "Checkout changed during build")
     print(f"Verified signed candidate in {out}", flush=True)
     if not args.publish:

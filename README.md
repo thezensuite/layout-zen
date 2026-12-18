@@ -78,12 +78,12 @@ The CI matrix runs on macOS 15, 26 and 27. Each major has its own light and dark
 
 ## Release on Apple silicon
 
-1. Check the application name, bundle ID, artwork and shortcuts. Validate both Swift build configurations with the exact ZenKit revision.
-2. Verify your repository, origin and bundle ID. Run `swift build`. The SwiftPM artifact contains `bin/generate_keys`. Run it once with `--account com.thezensuite.LayoutZen` on the signing Mac. Keep the private key in Keychain. Put only the public value in `SUPublicEDKey` and add `updates` to the capabilities. Set `SUEnableAutomaticChecks` and `SUAutomaticallyUpdate` to true when desired. Keep the feed verification flags enabled.
-3. Commit on a feature branch containing the latest remote main. Keep the download marker above until the first release. Rehearse locally with `./release.py minor`. The first minor release advances 0.0.0 to 0.1.0.
-4. When approved, run `./release.py minor --publish --notes /path/to/notes.md` with English notes. The script verifies the signed candidate, waits for CI, checks the draft, advances main, publishes and verifies public assets. Use `./release.py --publish --resume DIR` to retry a prepared candidate.
+1. Start from a clean feature branch containing the latest remote main. Run `swift package resolve` and keep the pull request open so the version commit triggers all three macOS jobs. A manual run of the same workflow on that exact branch and commit also works.
+2. Use the existing Sparkle Keychain account `com.thezensuite.LayoutZen`. Check its public key with the pinned Sparkle `bin/generate_keys --account com.thezensuite.LayoutZen -p` against `SUPublicEDKey`. Keep the private key in Keychain. Rehearse a patch with `./release.py patch` or substitute `minor` for a minor release. This local rehearsal tests the feed without submitting to Apple or publishing.
+3. Set `SIGN_IDENTITY` to the full Developer ID Application certificate name and `NOTARY_PROFILE` to the local notarytool Keychain profile name. Use `./release.py patch --notarize` to test Apple distribution without publishing. LayoutZen signs the nested Sparkle helpers first, staples tickets to the app and disk image, then computes the checksum and signs the final disk image and appcast with Sparkle.
+4. With approval to publish and advance main, run `./release.py patch --publish --notes /path/to/notes.md` with English notes and links to the exact source archive and build instructions. The script builds a notarized candidate, pushes the version commit, waits for CI, verifies the draft, advances main and checks the public assets. A prepared candidate can be retried with `./release.py --publish --resume DIR`.
 
-Publication requires a clean checkout, GitHub CLI access, a matching signing key and an Apple silicon Mac. Sparkle signatures and Apple notarization are separate.
+The [signed appcast](https://github.com/thezensuite/layout-zen/releases/latest/download/appcast.xml) follows the latest stable release. Keep the bundle ID, signing account and Developer ID team consistent across upgrades. Distribute only the final notarized image.
 
 ## Standalone app and library
 

@@ -40,10 +40,26 @@ class ReleaseTests(unittest.TestCase):
 
     def test_update_identity(self):
         spec = json.loads((r.ROOT / "ZenApp.json").read_text())
+        live = r.info(r.ROOT)
+        self.assertIn("updates", spec["capabilities"])
+        self.assertEqual(live["CFBundleIdentifier"], "com.thezensuite.LayoutZen")
+        self.assertNotEqual(live["SUPublicEDKey"], self.original["SUPublicEDKey"])
         self.assertEqual(spec["repository"], r.REPO)
         self.assertEqual(spec["bundleID"], self.original["CFBundleIdentifier"])
         self.assertEqual(self.original["SUFeedURL"], r.BASE + "/releases/latest/download/appcast.xml")
         self.assertIn(r.BASE + "/releases/download/v$version", (r.ROOT / "sign-release.sh").read_text())
+
+    def test_reject_disabled_updates_and_weakened_verification(self):
+        plist = self.root / "Info.plist"
+        for field, bad in [
+            ("CFBundleIdentifier", "com.example.Other"), ("SUEnableAutomaticChecks", False),
+            ("SUAutomaticallyUpdate", False), ("SUScheduledCheckInterval", 0),
+            ("SUEnableSystemProfiling", True), ("SURequireSignedFeed", False),
+            ("SURequireFeedBundleIdentifier", False), ("SUVerifyUpdateBeforeExtraction", False),
+        ]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                plist.write_bytes(plistlib.dumps({**self.original, field: bad}))
+                r.info(self.root)
 
     def test_stable_versions_only(self):
         for request, expected in [("patch", "1.9.10"), ("minor", "1.10.0"),
@@ -134,7 +150,8 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Checksum"):
             r.verify(self.out, p)
 
-    def test_retry_partial_draft_and_publish_only_after_verification(self):
+    @patch.object(r, "verify_distribution")
+    def test_retry_partial_draft_and_publish_only_after_verification(self, verify):
         state = self.candidate()
         names = r.files(self.version)
         draft = dict(id=1, target_commitish="abc", draft=True, prerelease=False,
@@ -180,8 +197,10 @@ class ReleaseTests(unittest.TestCase):
             history.clear()
             r.publish(self.out, state)
             self.assertEqual(history, ["public"])
+            self.assertEqual(verify.call_count, 3)
 
-    def test_wrong_release_target_and_modified_candidate_cannot_publish(self):
+    @patch.object(r, "verify_distribution")
+    def test_wrong_release_target_and_modified_candidate_cannot_publish(self, verify):
         state = self.candidate()
         with patch.object(r, "ROOT", self.root), patch.object(r, "clean_head", return_value="abc"), \
                 patch.object(r, "check_remote", return_value="feature"), patch.object(r, "gh") as gh, \
@@ -192,6 +211,19 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Changed notes"):
                 r.publish(self.out, state)
             gh.assert_not_called()
+            verify.assert_called_once()
+
+    def test_reject_unverified_release_before_network_writes(self):
+        state = self.candidate()
+        with patch.object(r, "ROOT", self.root), patch.object(r, "clean_head", return_value="abc"), \
+                patch.object(r, "check_remote", return_value="feature"), patch.object(r, "gh") as gh, \
+                patch.object(r, "run") as run, patch.object(r, "api") as api, \
+                patch.object(r, "verify_distribution", side_effect=ValueError("Invalid signature")):
+            with self.assertRaisesRegex(ValueError, "Invalid signature"):
+                r.publish(self.out, state)
+            gh.assert_not_called()
+            run.assert_not_called()
+            api.assert_not_called()
 
     def test_delayed_draft_and_asset_visibility(self):
         draft = dict(id=11, target_commitish="abc", draft=True, prerelease=False, assets=[])
@@ -226,7 +258,8 @@ class ReleaseTests(unittest.TestCase):
                 r.wait_for_latest(old["tag_name"], self.tag, "abc")
             sleep.assert_called_once()
 
-    def test_fresh_draft_is_created_once_despite_a_stale_list(self):
+    @patch.object(r, "verify_distribution")
+    def test_fresh_draft_is_created_once_despite_a_stale_list(self, verify):
         state = self.candidate()
         draft = dict(id=8, draft=True, prerelease=False, target_commitish="abc",
                      tag_name=self.tag, body="Test release", assets=[])
@@ -246,7 +279,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue((self.out / "draft-created").is_file())
 
     def test_empty_repository_allows_initial_release_and_only_once(self):
-        with patch.object(r, "api", side_effect=[[], [dict(draft=True)], [dict(draft=False)]]):
+        preview = dict(draft=False, prerelease=True)
+        stable = dict(draft=False, prerelease=False)
+        with patch.object(r, "api", side_effect=[[], [dict(draft=True)], [preview], [preview, stable]]):
+            self.assertTrue(r.matches_previous("v0.0.0"))
             self.assertTrue(r.matches_previous("v0.0.0"))
             self.assertTrue(r.matches_previous("v0.0.0"))
             self.assertFalse(r.matches_previous("v0.0.0"))
@@ -259,12 +295,21 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.info(self.root)
 
-    def test_failed_ci_stops_release(self):
-        run = dict(head_sha="abc", head_branch="feature", status="completed",
-                   conclusion="failure", html_url="test")
-        with patch.object(r, "api", return_value=dict(workflow_runs=[run])), \
-                self.assertRaisesRegex(ValueError, "Build failed"):
+    def test_wait_for_same_repository_pr_or_manual_build(self):
+        run = dict(head_sha="abc", head_branch="feature", status="completed", event="pull_request",
+                   conclusion="success", html_url="test", head_repository=dict(full_name=r.REPO))
+        unrelated = [dict(run, head_sha="old"), dict(run, head_repository=dict(full_name="other/fork")),
+                     dict(run, head_branch="other"), dict(run, event="push")]
+        with patch.object(r, "api", side_effect=[dict(workflow_runs=unrelated), dict(workflow_runs=[run]),
+                                                dict(workflow_runs=[dict(run, event="workflow_dispatch")]),
+                                                dict(workflow_runs=[dict(run, conclusion="failure")])]) as api, \
+                patch.object(r.time, "sleep") as sleep:
             r.wait_for_build("abc", "feature")
+            sleep.assert_called_once()
+            api.assert_called_with("actions/workflows/build.yml/runs?head_sha=abc")
+            r.wait_for_build("abc", "feature")
+            with self.assertRaisesRegex(ValueError, "Build failed"):
+                r.wait_for_build("abc", "feature")
 
 
 if __name__ == "__main__":
