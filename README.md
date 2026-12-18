@@ -3,7 +3,7 @@
 <p align="center">Arrange windows with shortcuts, screen edges, or the menu bar.</p>
 <p align="center">macOS 14+ · English · GPL-3.0-only</p>
 
-<!-- zen-downloads -->
+[Download LayoutZen 0.1.0](https://github.com/thezensuite/layout-zen/releases/download/v0.1.0/LayoutZen-0.1.0-arm64.dmg) · [SHA-256 checksum](https://github.com/thezensuite/layout-zen/releases/download/v0.1.0/LayoutZen-0.1.0-arm64.dmg.sha256)
 
 ## Use
 
