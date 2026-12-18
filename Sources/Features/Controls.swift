@@ -158,11 +158,12 @@ struct ProductSettings: View {
     }
 
     private var shortcuts: some View {
-        VStack(spacing: 0) {
+        let inset: CGFloat = 20
+        return VStack(spacing: 0) {
             HStack {
                 ZenHint("Click a shortcut to change it.")
                 Button("Reset All") { model.reset() }.controlSize(.small)
-            }.padding(.horizontal, 20).padding(.vertical, 8)
+            }.padding(.horizontal, inset).padding(.vertical, 8)
             ScrollView {
                 VStack(spacing: 16) {
                     ForEach(ShortcutGroup.all, id: \.title) { group in
@@ -176,7 +177,12 @@ struct ProductSettings: View {
                             }.settingsGroup()
                         }
                     }
-                }.padding(.horizontal, 20).padding(.vertical, 8)
+                }
+                // Keep the cards aligned with Reset All when macOS reserves a scrollbar gutter.
+                .frame(width: ZenMetrics.settingsWidth - 2 * inset)
+                .padding(.leading, inset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
             }
         }
         .onChange(of: model.shortcutWarning) { _, warning in
