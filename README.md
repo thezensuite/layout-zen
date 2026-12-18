@@ -51,7 +51,7 @@ Drag a title bar until the pointer reaches a target. Release to accept the previ
 | Remaining side edge | Left or right half | Top, middle or bottom third |
 | Bottom edge | Left, middle or right third | Left or right half |
 
-Slide from an outer third along the same edge into the middle to cover two thirds. Going straight to the middle gives just the middle third. **Layouts** controls drag snapping and the gap between windows (0–32 pt). On macOS 15 and later, if two previews appear, turn off the competing macOS tiling options in Desktop & Dock or disable this app's drag feature. LayoutZen never writes system tiling settings.
+Slide from an outer third along the same edge into the middle to cover two thirds. Going straight to the middle gives just the middle third. **Layouts** controls drag snapping and the gap between windows (0–32 pt). On macOS 15 and later, LayoutZen rechecks half and corner snaps after native tiling settles so that system margins do not replace your gap. If two previews appear, turn off the competing macOS tiling options in Desktop & Dock or disable this app's drag feature. LayoutZen never writes system tiling settings.
 
 ### Layout Helper
 

@@ -216,6 +216,7 @@ final class WindowEngine {
                  completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
         let token = interaction.withLock { $0 }
         let gap = model.gap
+        let requestedAt = ProcessInfo.processInfo.systemUptime
         let helper = prepareHelper(.drag, tile: path.tile, model: model)
         worker.async { [state, running, interaction] in
             guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else {
@@ -226,10 +227,10 @@ final class WindowEngine {
                 if let tile = path.tile, let screen = path.screen {
                     let issue = try state.placements.arrange(tile, window: drag.window, screens: [screen],
                         destination: screen, original: drag.baseline, gap: gap, mode: .stay)
-                    let saved = state.placements.last(drag.window)
+                    let snap = state.placements.snap(drag.window)
                     DispatchQueue.main.async {
-                        helper?.begin(window: drag.window, saved: saved, screens: [screen], gap: gap)
-                        completion(issue)
+                        self.finishSnap(snap, issue: issue, token: token, requestedAt: requestedAt,
+                                        helper: helper, gap: gap, completion: completion)
                     }
                 } else if let grip = state.grip {
                     try grip.correct(pointer: { point }, whileActive: { interaction.withLock { $0 == token } })
@@ -250,6 +251,7 @@ final class WindowEngine {
         // Preserve fast repeated presses in order, but bound the backlog for unresponsive apps.
         guard pending < 8 else { return }
         let gap = model.gap, mode = model.repeatMode
+        let requestedAt = ProcessInfo.processInfo.systemUptime
         let helper = prepareHelper(source, tile: action, model: model)
         pending += 1
         let token = interaction.withLock { $0 += 1; return $0 }
@@ -259,21 +261,80 @@ final class WindowEngine {
             guard running.withLock({ $0 }) else { return }
             let result: WindowIssue?
             var delay: TimeInterval?
-            var snap: (WindowRef, Arrangement?)?
+            var snap: Snap?
             do {
                 let window = try WindowRef.focused(pid: pid)
                 result = try state.placements.arrange(action, window: window, screens: screens, gap: gap, mode: mode)
                 delay = state.placements.restoreDelay
-                if helper != nil { snap = (window, state.placements.last(window)) }
+                snap = state.placements.snap(window)
             } catch { result = error as? WindowIssue ?? .unavailable }
             DispatchQueue.main.async { [delay, snap] in
-                if let (window, saved) = snap {
-                    helper?.begin(window: window, saved: saved, screens: screens, gap: gap)
-                } else { helper?.cancel() }
                 self.pending -= 1
                 if let delay {
                     self.verifyRestore(after: delay, token: token, screens: screens, completion: completion)
-                } else { completion(result) }
+                } else {
+                    self.finishSnap(snap, issue: result, token: token, requestedAt: requestedAt,
+                                    helper: helper, gap: gap, completion: completion)
+                }
+            }
+        }
+    }
+
+    private typealias Snap = Placements<WindowRef>.Snap
+
+    private func finishSnap(_ snap: Snap?, issue: WindowIssue?, token: Int, requestedAt: TimeInterval,
+                            helper: HelperSession?, gap: CGFloat,
+                            completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
+        guard let snap else { helper?.cancel(); completion(issue); return }
+        let finish: @MainActor @Sendable (Arrangement?, WindowIssue?) -> Void = { saved, result in
+            if let saved {
+                helper?.begin(window: snap.window, saved: saved, screens: [snap.display], gap: gap)
+            } else { helper?.cancel() }
+            completion(result)
+        }
+        guard let check = snap.check else { finish(snap.saved, issue); return }
+        verifySnap(snap, check: check, token: token, requestedAt: requestedAt, attempt: 0, finish: finish)
+    }
+
+    private func verifySnap(_ snap: Snap, check: SnapSettlement, token: Int, requestedAt: TimeInterval,
+                            attempt: Int, finish: @escaping @MainActor @Sendable (Arrangement?, WindowIssue?) -> Void) {
+        let delay = attempt == 0 ? check.delay : SnapSettlement.stepDelay
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.interaction.withLock({ $0 == token }) else { return }
+            guard Display.connected.contains(snap.display) else { finish(nil, nil); return }
+            self.worker.async { [state = self.state, interaction = self.interaction] in
+                let active = {
+                    let age = ProcessInfo.processInfo.systemUptime - requestedAt
+                    // Even when edge dragging is disabled, a mouse-down supersedes an old shortcut.
+                    return age < 2.5 && interaction.withLock { $0 == token } &&
+                        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) >= age &&
+                        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseDown) >= age
+                }
+                do {
+                    guard active() else { throw WindowIssue.focus }
+                    try snap.window.validate()
+                    let frame = try snap.window.frame()
+                    if case .adjust(let next) = check.step(frame: frame, attempt: attempt) {
+                        try snap.window.adjust(next, current: frame, whileActive: active)
+                        DispatchQueue.main.async {
+                            self.verifySnap(snap, check: check, token: token, requestedAt: requestedAt,
+                                            attempt: attempt + 1, finish: finish)
+                        }
+                    } else {
+                        guard active() else { throw WindowIssue.focus }
+                        let saved = state.placements.confirmSnap(snap, frame: frame)
+                        DispatchQueue.main.async {
+                            guard interaction.withLock({ $0 == token }) else { return }
+                            finish(saved, saved != nil && !frame.matches(check.target) ? .constrained : nil)
+                        }
+                    }
+                } catch {
+                    let issue = error as? WindowIssue ?? .unavailable
+                    DispatchQueue.main.async {
+                        guard interaction.withLock({ $0 == token }) else { return }
+                        finish(nil, issue == .focus ? nil : issue)
+                    }
+                }
             }
         }
     }
@@ -352,6 +413,26 @@ struct Placements<Window: ArrangedWindow> {
     private var restoring: (window: Window, target: CGRect, drop: TopDrop, delay: TimeInterval)?
     var restoreDelay: TimeInterval? { restoring?.delay }
 
+    struct Snap {
+        let window: Window
+        let display: Display
+        let saved: Arrangement
+        let check: SnapSettlement?
+    }
+    private var latestSnap: Snap?
+    func snap(_ window: Window) -> Snap? { latestSnap?.window == window ? latestSnap : nil }
+
+    mutating func confirmSnap(_ snap: Snap, frame: CGRect) -> Arrangement? {
+        guard let index = history.lastIndex(where: { $0.window == snap.window }),
+              let check = snap.check,
+              history[index].placement.command == snap.saved.command,
+              history[index].placement.result == snap.saved.result,
+              frame.matches(check.target) || frame == snap.saved.result else { return nil }
+        let saved = Arrangement(original: snap.saved.original, result: frame, command: snap.saved.command)
+        history[index].placement = saved
+        return saved
+    }
+
     func last(_ window: Window) -> Arrangement? {
         history.last { $0.window == window }?.placement
     }
@@ -374,8 +455,10 @@ struct Placements<Window: ArrangedWindow> {
 
     mutating func arrange(_ action: Tile, window: Window, screens: [Display], destination: Display? = nil,
                           original: CGRect? = nil, gap: CGFloat, mode: RepeatMode,
-                          now: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> WindowIssue? {
+                          now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                          os: ZenOSVersion = .current) throws -> WindowIssue? {
         restoring = nil
+        latestSnap = nil
         try window.validate()
         let frame = try window.frame()
         let entry = history.last { $0.window == window }
@@ -400,7 +483,14 @@ struct Placements<Window: ArrangedWindow> {
         }
         let before = original ?? frame
         let saved = previous?.baseline(before: before) ?? before
-        let final = target == frame ? frame : try window.apply(target, current: frame)
+        let check = SnapSettlement(command: command, display: screen, target: target, before: frame,
+                                   drop: destination != nil, os: os)
+        // A shortcut on a native tile needs the origin to settle before expansion, too.
+        let first: CGRect
+        if destination == nil, let check, case .adjust(let next) = check.step(frame: frame, attempt: 0) {
+            first = next
+        } else { first = target }
+        let final = first == frame ? frame : try window.apply(first, current: frame)
         // Native top-edge tiling can finish after AX has already reported a successful restore.
         // Keep the original intact until a later read confirms that the position held.
         if action == .restore, let drop = entry?.drop, now - drop.time < 1.5, screens.contains(drop.screen) {
@@ -415,6 +505,9 @@ struct Placements<Window: ArrangedWindow> {
             let drop = action == .maximize && destination != nil
                 ? TopDrop(time: now, screen: screen, maximized: target) : nil
             history.append((window, placement, drop))
+            if HelperLayout.supports(command.tile) {
+                latestSnap = Snap(window: window, display: screen, saved: placement, check: check)
+            }
         }
         return exact ? nil : .constrained
     }
