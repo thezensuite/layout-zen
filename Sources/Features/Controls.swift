@@ -108,7 +108,15 @@ struct ProductSettings: View {
                     accessibilityHint: "Allow LayoutZen to move and resize the focused window.", initial: initial) { tab in
             if tab == .primary { layouts } else { shortcuts }
         } footer: {
-            if !services.trusted {
+            if model.recording != nil {
+                if let warning = model.shortcutWarning {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("shortcut.warning")
+                } else {
+                    Label("Press keys or Esc to cancel", systemImage: "keyboard")
+                }
+            } else if !services.trusted {
                 Button { if !services.isPreview { ZenAccessibility.openSettings() } } label: {
                     Label("Enable Accessibility…", systemImage: "hand.raised")
                 }.foregroundStyle(Color.accentColor)
@@ -168,11 +176,10 @@ struct ProductSettings: View {
         Form {
             Section {
                 HStack {
-                    Text(model.recording == nil ? "Keyboard shortcuts" : "Press keys or Esc to cancel")
+                    Text("Keyboard shortcuts")
                     Spacer()
                     Button("Reset All") { model.reset() }.controlSize(.small)
                 }
-                if let message = model.message { ZenHint(message) }
             }
             Section("Arrange the focused window") {
                 ForEach(Tile.allCases, id: \.self) { tile in
@@ -184,18 +191,27 @@ struct ProductSettings: View {
                                 .help("Unavailable. Choose another shortcut.")
                         }
                         Button {
-                            model.message = nil
                             model.recording = model.recording == tile ? nil : tile
                         } label: {
                             Text(model.recording == tile ? "Type keys…" : model.keys[tile]?.label ?? "Record")
                                 .frame(minWidth: 84)
                         }.accessibilityLabel("Record " + tile.title)
+                            .accessibilityValue(model.recording == tile ? "Recording"
+                                                : model.keys[tile]?.accessibilityLabel ?? "Unassigned")
+                            .accessibilityHint(model.recording == tile
+                                ? model.shortcutWarning ?? "Press keys or Escape to cancel." : "")
                         Button { model.assign(nil, to: tile) } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                         }.buttonStyle(.plain).disabled(model.keys[tile] == nil).accessibilityLabel("Clear " + tile.title)
                     }
                 }
             }
-        }.onDisappear { model.recording = nil }
+        }
+        .onChange(of: model.shortcutWarning) { _, warning in
+            if let warning, model.recording != nil, !services.isPreview {
+                AccessibilityNotification.Announcement(warning).post()
+            }
+        }
+        .onDisappear { model.recording = nil }
     }
 }
