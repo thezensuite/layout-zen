@@ -7,7 +7,7 @@
 
 ## Use
 
-Open LayoutZen and choose **Enable Accessibility…** in its menu bar panel. Allow this copy of the app in System Settings → Privacy & Security → Accessibility. You can still configure shortcuts and spacing without permission. No Screen Recording permission is required.
+Open LayoutZen and choose **Enable Accessibility…** in its menu bar panel. Allow this copy of the app in System Settings → Privacy & Security → Accessibility. You can still configure shortcuts and spacing without permission. Only optional window thumbnails use Screen Recording access.
 
 Click the menu bar icon for a visual layout picker. Escape closes the panel. Press ⌘, in the panel or right-click the icon for Settings. Actions apply to the focused standard window. A fixed-size app, a full-screen window or an app with a minimum width can limit the result.
 
@@ -52,6 +52,16 @@ Drag a title bar until the pointer reaches a target. Release to accept the previ
 | Bottom edge | Left, middle or right third | Left or right half |
 
 Slide from an outer third along the same edge into the middle to cover two thirds. Going straight to the middle gives just the middle third. **Layouts** controls drag snapping and the gap between windows (0–32 pt). On macOS 15 and later, if two previews appear, turn off the competing macOS tiling options in Desktop & Dock or disable this app's drag feature. LayoutZen never writes system tiling settings.
+
+### Layout Helper
+
+Turn on **Settings → Layouts → Layout Helper** to choose a neighbor after a drag snap. It starts off. **Also show for shortcuts and menu commands** is a separate opt-in. The chooser follows [Rectangle 2.0.6](https://github.com/rxhanson/Rectangle/tree/v2.0.6/Rectangle/LayoutHelper) for the split layouts available in LayoutZen.
+
+- Snap a window to a half, corner, third or two-thirds region. The chooser appears in the first empty region on that display. It respects the actual window size, configured gap and existing visible tiles. Stage Manager suspends the helper.
+- Click a card or use arrows or Tab, then Return or Space. The first arrow or Tab reveals focus after a drag. A shortcut starts with the first card focused. A minimized window restores only when selected.
+- Continue in reading order until all regions are filled or there are no more candidates. Press Esc, click × or click outside to stop. Windows already placed stay in position. Use **Restore** on each window separately.
+
+The chooser lists standard windows of visible apps on the same display, including minimized windows. Icons and titles work with Accessibility alone. Choose **Enable Window Thumbnails…** in the picker or turn on **Window thumbnails** in Layouts to request Screen Recording access. LayoutZen uses temporary, per-window images only while choosing. Nothing is saved to disk. Minimized, ambiguous or unavailable previews fall back to icons. See [NOTICE](NOTICE) for Rectangle attribution.
 
 ### Updates
 

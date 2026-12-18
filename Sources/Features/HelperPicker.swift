@@ -1,0 +1,187 @@
+import SwiftUI
+import LayoutZenCore
+
+@MainActor
+final class HelperPicker: ObservableObject {
+    struct Item: Identifiable {
+        let candidate: HelperCandidate
+        let icon: NSImage?
+        let current: Bool
+        var id: WindowRef { candidate.ref }
+    }
+
+    @Published private(set) var items = [Item]()
+    @Published private(set) var frames = [CGRect]()
+    @Published private(set) var documentHeight: CGFloat = 0
+    @Published private(set) var focused: WindowRef?
+    @Published var images = [WindowRef: NSImage]()
+    @Published var message: String?
+    @Published var offerPermission = true
+    @Published var busy = false
+    var choose: ((WindowRef) -> Void)?
+    var dismiss: (() -> Void)?
+    var enablePreviews: (() -> Void)?
+    private var keyboard = false
+
+    func configure(_ items: [Item], size: CGSize, offerPermission: Bool, keyboard: Bool) {
+        self.items = items
+        self.offerPermission = offerPermission
+        self.keyboard = keyboard
+        let margin = HelperCards.inset(for: size)
+        let horizontal = min(24, size.width / 8)
+        let height = size.height - 2 * margin - (offerPermission ? 48 : 0)
+        let width = max(1, size.width - 2 * (margin + horizontal))
+        let result = HelperCards.arrange(sizes: items.map(\.candidate.frame.size),
+            in: CGSize(width: width, height: max(1, height - 68)), compact: offerPermission,
+            expandedCards: items.map { $0.candidate.minimized || $0.candidate.previewID == nil })
+        frames = result.frames.map { $0.offsetBy(dx: horizontal, dy: 44) }
+        documentHeight = result.height + 68
+        if !keyboard { focused = nil }
+        else if !items.contains(where: { $0.id == focused }) { focused = items.first?.id }
+    }
+
+    var usesKeyboard: Bool { keyboard }
+
+    func select(_ ref: WindowRef, mouse: Bool) {
+        guard !busy, items.contains(where: { $0.id == ref }) else { return }
+        if mouse { keyboard = false; focused = nil }
+        choose?(ref)
+    }
+
+    /// Like Rectangle, a first arrow or Tab after a drag reveals focus without moving it.
+    func key(_ code: UInt16, shift: Bool = false) -> Bool {
+        if code == 53 { dismiss?(); return true }
+        guard !busy, let first = items.first else { return false }
+        let activation = [36, 49, 76].contains(code)
+        guard activation || [48, 123, 124, 125, 126].contains(code) else { return false }
+        keyboard = true
+        if activation { select(focused ?? first.id, mouse: false); return true }
+        guard let index = items.firstIndex(where: { $0.id == focused }) else {
+            focused = first.id
+            return true
+        }
+        if code == 125 || code == 126 {
+            let origin = frames[index]
+            let candidates = frames.indices.filter {
+                code == 125 ? frames[$0].midY > origin.midY + 1 : frames[$0].midY < origin.midY - 1
+            }
+            func distance(_ i: Int) -> CGFloat {
+                2 * abs(frames[i].midY - origin.midY) + abs(frames[i].midX - origin.midX)
+            }
+            if let next = candidates.min(by: { distance($0) < distance($1) }) { focused = items[next].id }
+        } else {
+            let backward = code == 123 || (code == 48 && shift)
+            focused = items[(index + (backward ? -1 : 1) + items.count) % items.count].id
+        }
+        return true
+    }
+}
+
+@MainActor
+struct HelperPickerView: View {
+    @ObservedObject var picker: HelperPicker
+    let size: CGSize
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.regularMaterial)
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        ZStack(alignment: .topLeading) {
+                            Color.clear.contentShape(Rectangle()).onTapGesture { picker.dismiss?() }
+                            ForEach(Array(zip(picker.items, picker.frames)), id: \.0.id) { item, frame in
+                                HelperCard(item: item, image: picker.images[item.id],
+                                           focused: picker.focused == item.id) {
+                                    picker.select(item.id, mouse: true)
+                                }
+                                .frame(width: frame.width, height: frame.height)
+                                .offset(x: frame.minX, y: frame.minY)
+                                .id(item.id)
+                            }
+                        }
+                        .frame(maxWidth: .infinity).frame(height: picker.documentHeight)
+                    }.onChange(of: picker.focused) { _, id in
+                        if let id { proxy.scrollTo(id) }
+                    }
+                }
+                if picker.offerPermission {
+                    Button("Enable Window Thumbnails…") { picker.enablePreviews?() }
+                        .lineLimit(1).frame(height: 48)
+                        .help("Thumbnails need Screen Recording access. Icons and titles work without it.")
+                }
+            }
+            .disabled(picker.busy)
+            if let message = picker.message {
+                Text(message).font(.callout).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 18).padding(.trailing, 54).padding(.top, 12)
+            }
+            Button { picker.dismiss?() } label: {
+                Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
+                    .frame(width: 28, height: 28).background(.thinMaterial, in: Circle())
+            }.buttonStyle(.plain).accessibilityLabel("Dismiss Layout Helper")
+                .help("Dismiss (Escape)").padding(9)
+            if picker.busy { ProgressView().controlSize(.small).padding(15).padding(.trailing, 32) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.primary.opacity(0.12)))
+        .padding(HelperCards.inset(for: size))
+        .frame(width: size.width, height: size.height)
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture { picker.dismiss?() })
+    }
+}
+
+private struct HelperCard: View {
+    let item: HelperPicker.Item
+    let image: NSImage?
+    let focused: Bool
+    let select: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let status = item.candidate.minimized ? "Minimized" : item.current ? "Current window" : ""
+        let highlighted = focused || hovering
+        Button(action: select) {
+            VStack(spacing: 0) {
+                ZStack {
+                    if let image {
+                        Image(nsImage: image).resizable().scaledToFit()
+                    } else if let icon = item.icon {
+                        Image(nsImage: icon).resizable().scaledToFit().frame(maxWidth: 64, maxHeight: 64)
+                    } else {
+                        Image(systemName: "macwindow").font(.system(size: 34)).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) {
+                    if !status.isEmpty {
+                        Text(status).font(.caption.weight(.medium)).padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(.regularMaterial, in: Capsule()).padding(.bottom, 5)
+                    }
+                }
+                HStack(spacing: 7) {
+                    if image != nil, let icon = item.icon {
+                        Image(nsImage: icon).resizable().frame(width: 20, height: 20)
+                    }
+                    Text(item.candidate.title).font(.system(size: 13, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity).frame(height: HelperCards.titleHeight)
+                .background(.primary.opacity(0.045))
+            }
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.85))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(highlighted ? Color.accentColor : .primary.opacity(0.12), lineWidth: highlighted ? 3 : 1))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).focusable(false)
+            .onHover { hovering = $0 }
+            .help(item.candidate.title)
+            .accessibilityLabel(item.candidate.title)
+            .accessibilityValue(status)
+            .accessibilityAddTraits(focused ? .isSelected : [])
+    }
+}

@@ -157,7 +157,29 @@ struct ProductSettings: View {
             Section("Window controls") {
                 Toggle("Drag windows to snap", isOn: $model.drag)
                 if model.drag {
-                    ZenHint("Drag to an edge or corner. Slide from an outer third to the middle for ⅔. Press Esc to cancel.")
+                    ZenHint("Drag to edges or corners. Slide from an outer third to the middle for ⅔. Esc cancels. For duplicate previews, turn off macOS tiling in Desktop & Dock.")
+                }
+                Toggle(isOn: $model.layoutHelper) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Layout Helper")
+                        Text(model.stageManager ? "Unavailable while Stage Manager is on."
+                             : "Choose windows to fill empty spaces after snapping.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("layoutHelper")
+                .disabled(model.stageManager && !model.layoutHelper)
+                if model.layoutHelper && !model.stageManager {
+                    Toggle("Also show for shortcuts and menu commands", isOn: $model.helperCommands)
+                        .accessibilityIdentifier("helperCommands")
+                    Toggle("Window thumbnails", isOn: Binding(
+                        get: { model.helperThumbnails },
+                        set: { enabled in
+                            if enabled { model.requestThumbnails?() }
+                            else { model.helperThumbnails = false }
+                        }))
+                        .accessibilityIdentifier("helperThumbnails")
+                    ZenHint("Thumbnails need Screen Recording access. Icons and titles work without it.")
                 }
                 Picker("Repeated shortcuts", selection: $model.repeatMode) {
                     ForEach(RepeatMode.allCases, id: \.self) { mode in
@@ -165,9 +187,6 @@ struct ProductSettings: View {
                     }
                 }
                 ZenHint(model.repeatMode.hint)
-            }
-            if model.drag {
-                ZenHint("If two previews appear, turn off macOS drag tiling in System Settings → Desktop & Dock.")
             }
         }
     }

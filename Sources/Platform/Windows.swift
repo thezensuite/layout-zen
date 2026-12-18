@@ -24,7 +24,7 @@ enum WindowIssue: String, Error {
 }
 
 /// All Accessibility calls run on a single background queue. Never wait on another app from the UI thread.
-struct WindowRef: ArrangedWindow {
+struct WindowRef: ArrangedWindow, Hashable {
     let app: AXUIElement
     let window: AXUIElement
 
@@ -78,6 +78,10 @@ struct WindowRef: ArrangedWindow {
     }
 
     func apply(_ target: CGRect, current: CGRect) throws -> CGRect {
+        try apply(target, current: current, whileActive: { true })
+    }
+
+    func apply(_ target: CGRect, current: CGRect, whileActive: () -> Bool) throws -> CGRect {
         let move = kAXPositionAttribute as CFString, resize = kAXSizeAttribute as CFString
         func supports(_ key: CFString) -> Bool {
             var value: DarwinBoolean = false
@@ -90,6 +94,7 @@ struct WindowRef: ArrangedWindow {
         else { throw WindowIssue.fixed }
         func write(_ key: CFString, _ value: AXValue) throws {
             try validate()
+            guard whileActive() else { throw WindowIssue.focus }
             guard AXUIElementSetAttributeValue(window, key, value) == .success else { throw WindowIssue.unavailable }
         }
         // Shrink before moving to avoid clipping on the destination screen.
@@ -112,7 +117,7 @@ protocol ArrangedWindow: Equatable {
 }
 
 /// Only the worker queue may access these AX references and placement histories.
-private final class WindowState: @unchecked Sendable {
+final class WindowState: @unchecked Sendable {
     var placements = Placements<WindowRef>()
     var drag: (window: WindowRef, intent: DragIntent, baseline: CGRect)?
     var grip: RestoredGrip<WindowRef>?
@@ -127,6 +132,7 @@ private final class WindowState: @unchecked Sendable {
 
 @MainActor
 final class WindowEngine {
+    private var helper: HelperSession?
     private let state = WindowState()
     private let worker = DispatchQueue(label: "Window arrangement", qos: .userInitiated)
     private var activeDrag: OSAllocatedUnfairLock<Bool>?
@@ -136,7 +142,22 @@ final class WindowEngine {
     private let running = OSAllocatedUnfairLock(initialState: true)
     private let interaction = OSAllocatedUnfairLock(initialState: 0)
 
+    func cancelHelper() {
+        helper?.cancel()
+        helper = nil
+    }
+
+    private func prepareHelper(_ source: HelperSource, tile: Tile?, model: Model) -> HelperSession? {
+        cancelHelper()
+        guard let tile, HelperLayout.supports(tile), model.allowsHelper(source) else { return nil }
+        let session = HelperSession(source: source, model: model, worker: worker, state: state)
+        helper = session
+        session.watch()
+        return session
+    }
+
     func startDrag(_ point: CGPoint) {
+        cancelHelper()
         interaction.withLock { $0 += 1 }
         followingGrip = false
         let active = OSAllocatedUnfairLock(initialState: true)
@@ -191,16 +212,25 @@ final class WindowEngine {
         worker.async { [state] in state.drag = nil; state.grip = nil; state.moved = false }
     }
 
-    func release(at point: CGPoint, path: SnapPath, gap: CGFloat,
+    func release(at point: CGPoint, path: SnapPath, model: Model,
                  completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
         let token = interaction.withLock { $0 }
+        let gap = model.gap
+        let helper = prepareHelper(.drag, tile: path.tile, model: model)
         worker.async { [state, running, interaction] in
-            guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else { return }
+            guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else {
+                DispatchQueue.main.async { helper?.cancel() }
+                return
+            }
             do {
                 if let tile = path.tile, let screen = path.screen {
                     let issue = try state.placements.arrange(tile, window: drag.window, screens: [screen],
                         destination: screen, original: drag.baseline, gap: gap, mode: .stay)
-                    DispatchQueue.main.async { completion(issue) }
+                    let saved = state.placements.last(drag.window)
+                    DispatchQueue.main.async {
+                        helper?.begin(window: drag.window, saved: saved, screens: [screen], gap: gap)
+                        completion(issue)
+                    }
                 } else if let grip = state.grip {
                     try grip.correct(pointer: { point }, whileActive: { interaction.withLock { $0 == token } })
                 } else {
@@ -210,15 +240,17 @@ final class WindowEngine {
                 }
             } catch {
                 let issue = error as? WindowIssue ?? .unavailable
-                DispatchQueue.main.async { completion(issue) }
+                DispatchQueue.main.async { helper?.cancel(); completion(issue) }
             }
         }
     }
 
-    func perform(_ action: Tile, gap: CGFloat, mode: RepeatMode,
+    func perform(_ action: Tile, source: HelperSource, model: Model,
                  completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
         // Preserve fast repeated presses in order, but bound the backlog for unresponsive apps.
         guard pending < 8 else { return }
+        let gap = model.gap, mode = model.repeatMode
+        let helper = prepareHelper(source, tile: action, model: model)
         pending += 1
         let token = interaction.withLock { $0 += 1; return $0 }
         let screens = Display.connected
@@ -227,12 +259,17 @@ final class WindowEngine {
             guard running.withLock({ $0 }) else { return }
             let result: WindowIssue?
             var delay: TimeInterval?
+            var snap: (WindowRef, Arrangement?)?
             do {
                 let window = try WindowRef.focused(pid: pid)
                 result = try state.placements.arrange(action, window: window, screens: screens, gap: gap, mode: mode)
                 delay = state.placements.restoreDelay
+                if helper != nil { snap = (window, state.placements.last(window)) }
             } catch { result = error as? WindowIssue ?? .unavailable }
-            DispatchQueue.main.async { [delay] in
+            DispatchQueue.main.async { [delay, snap] in
+                if let (window, saved) = snap {
+                    helper?.begin(window: window, saved: saved, screens: screens, gap: gap)
+                } else { helper?.cancel() }
                 self.pending -= 1
                 if let delay {
                     self.verifyRestore(after: delay, token: token, screens: screens, completion: completion)
@@ -265,6 +302,7 @@ final class WindowEngine {
     }
 
     func stop() async {
+        cancelHelper()
         interaction.withLock { $0 += 1 }
         running.withLock { $0 = false }
         clearDrag()
@@ -344,8 +382,8 @@ struct Placements<Window: ArrangedWindow> {
         let previous = entry?.placement
         guard var screen = destination ?? Display.containing(frame, in: screens) else { throw WindowIssue.focus }
         var command = LayoutCommand(action)
-        if destination == nil, let previous, previous.result == frame {
-            (command, screen) = previous.command.repeated(action, mode: mode, on: screen, among: screens)
+        if destination == nil, let previous, let last = previous.command, previous.result == frame {
+            (command, screen) = last.repeated(action, mode: mode, on: screen, among: screens)
         }
         let target: CGRect
         switch command.tile {
@@ -379,6 +417,13 @@ struct Placements<Window: ArrangedWindow> {
             history.append((window, placement, drop))
         }
         return exact ? nil : .constrained
+    }
+
+    mutating func recordHelper(_ window: Window, original: CGRect, result: CGRect) {
+        let before = last(window)?.baseline(before: original) ?? original
+        history.removeAll { $0.window == window }
+        if history.count >= 80 { history.removeFirst() }
+        history.append((window, Arrangement(original: before, result: result, command: nil), nil))
     }
 
     mutating func verifyRestore(retry: Bool, whileActive: () -> Bool) throws -> WindowIssue? {

@@ -49,6 +49,24 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(b.rect, initial)
     }
 
+    func testHelperKeepsIndependentRestoreFramesWithoutStartingARepeat() throws {
+        let a = Fixture(), b = Fixture()
+        var state = Placements<Fixture>()
+        let original = b.rect
+        _ = try state.arrange(.left, window: a, screens: [screen], gap: 8, mode: .sizes)
+        _ = try state.arrange(.bottom, window: b, screens: [screen], gap: 8, mode: .sizes)
+        let beforePicker = b.rect
+        b.rect = try XCTUnwrap(Tile.right.target(in: screen.work, current: b.rect, gap: 8))
+        state.recordHelper(b, original: beforePicker, result: b.rect)
+        XCTAssertNil(state.last(b)?.command)
+        let result = b.rect
+        _ = try state.arrange(.right, window: b, screens: [screen], gap: 8, mode: .sizes)
+        XCTAssertEqual(b.rect, result)
+        _ = try state.arrange(.restore, window: b, screens: [screen], gap: 8, mode: .sizes)
+        XCTAssertEqual(b.rect, original)
+        XCTAssertEqual(state.last(a)?.result, a.rect)
+    }
+
     func testDeniedOrStaleWindowAndMissingDisplayDoNotWrite() {
         let a = Fixture()
         var state = Placements<Fixture>()
@@ -233,7 +251,7 @@ extension WindowTests {
         XCTAssertNil(try placements.arrange(.left, window: a, screens: [desktop], gap: 0, mode: .stay))
         XCTAssertNil(placements.restoreDelay)
         XCTAssertNil(try placements.verifyRestore(retry: false) { true })
-        XCTAssertEqual(placements.last(a)?.command.tile, .left)
+        XCTAssertEqual(placements.last(a)?.command?.tile, .left)
     }
 }
 

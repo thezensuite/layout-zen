@@ -83,6 +83,18 @@ struct BindingKey: Codable, Hashable {
 final class Model: ObservableObject {
     @Published var gap: Double { didSet { defaults?.set(gap, forKey: "gap") } }
     @Published var drag: Bool { didSet { defaults?.set(drag, forKey: "drag"); reconfigure?() } }
+    @Published var layoutHelper: Bool {
+        didSet { defaults?.set(layoutHelper, forKey: "layoutHelper"); dismissHelper?() }
+    }
+    @Published var helperCommands: Bool {
+        didSet { defaults?.set(helperCommands, forKey: "helperCommands"); dismissHelper?() }
+    }
+    @Published var helperThumbnails: Bool {
+        didSet { defaults?.set(helperThumbnails, forKey: "helperThumbnails"); dismissHelper?() }
+    }
+    @Published var stageManager = false
+    var dismissHelper: (() -> Void)?
+    var requestThumbnails: (() -> Void)?
     @Published var repeatMode: RepeatMode { didSet { defaults?.set(repeatMode.rawValue, forKey: "repeatMode") } }
     @Published private(set) var keys: [Tile: BindingKey]
     @Published var conflicts: Set<Tile> = []
@@ -99,6 +111,9 @@ final class Model: ObservableObject {
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
+        layoutHelper = defaults?.bool(forKey: "layoutHelper") ?? false
+        helperCommands = defaults?.bool(forKey: "helperCommands") ?? false
+        helperThumbnails = defaults?.bool(forKey: "helperThumbnails") ?? false
         gap = min(32, max(0, defaults?.double(forKey: "gap") ?? 0))
         drag = defaults?.object(forKey: "drag") as? Bool ?? true
         if let raw = defaults?.string(forKey: "repeatMode"), let mode = RepeatMode(rawValue: raw) {
@@ -114,6 +129,10 @@ final class Model: ObservableObject {
                 persist()
             } else { keys = stored }
         } else { keys = BindingKey.defaults }
+    }
+
+    func allowsHelper(_ source: HelperSource) -> Bool {
+        layoutHelper && !stageManager && recording == nil && (source == .drag ? drag : helperCommands)
     }
 
     func handleRecording(_ event: NSEvent) -> Bool {

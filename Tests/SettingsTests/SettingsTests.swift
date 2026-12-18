@@ -22,21 +22,6 @@ final class SettingsTests: XCTestCase {
         }
     }
 
-    // Report every mismatched view in a single run. If the light comparison stopped
-    // early, also include the dark render for review without changing the reference.
-    @MainActor private func check(_ view: some View, name: String, directory: URL) {
-        let env = ProcessInfo.processInfo.environment
-        do {
-            try ZenSnapshot.verify(view, name: name, directory: directory, record: env["ZEN_RECORD_SNAPSHOTS"] == "1")
-        } catch {
-            XCTFail("\(name): \(error)")
-            if let output = env["ZEN_SNAPSHOT_OUTPUT"], !output.isEmpty {
-                let file = URL(fileURLWithPath: output).appendingPathComponent(name + "-dark.png")
-                XCTAssertNoThrow(try ZenSnapshot.render(view, dark: true).write(to: file))
-            }
-        }
-    }
-
     @MainActor func testSettingsInBothAppearances() throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("References")
@@ -183,6 +168,23 @@ final class ShortcutTests: XCTestCase {
         for mode in RepeatMode.allCases {
             model.repeatMode = mode
             XCTAssertEqual(Model(defaults: defaults).repeatMode, mode)
+        }
+    }
+}
+
+extension XCTestCase {
+    // Report every mismatched view in a single run. If the light comparison stopped
+    // early, also include the dark render for review without changing the reference.
+    @MainActor func check(_ view: some View, name: String, directory: URL) {
+        let env = ProcessInfo.processInfo.environment
+        do {
+            try ZenSnapshot.verify(view, name: name, directory: directory, record: env["ZEN_RECORD_SNAPSHOTS"] == "1")
+        } catch {
+            XCTFail("\(name): \(error)")
+            if let output = env["ZEN_SNAPSHOT_OUTPUT"], !output.isEmpty {
+                let file = URL(fileURLWithPath: output).appendingPathComponent(name + "-dark.png")
+                XCTAssertNoThrow(try ZenSnapshot.render(view, dark: true).write(to: file))
+            }
         }
     }
 }
