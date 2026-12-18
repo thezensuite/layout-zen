@@ -212,6 +212,7 @@ final class HelperTests: XCTestCase {
         prepareTestApplication()
         let model = Model()
         model.layoutHelper = true
+        model.gap = 16
         let services = ZenServices(previewLogin: .off, trusted: true, updates: .unavailable)
         let settings = ProductSettings(model: model, services: services)
         let picker = HelperPicker()
