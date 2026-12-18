@@ -51,7 +51,7 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
             if ZenStatusMenu.isSettingsShortcut(event) { self.settings(); return nil }
             return event
         }
-        if context.standalone && CommandLine.arguments.contains("--smoke") {
+        if context.standalone && ProcessInfo.processInfo.arguments.contains("--smoke") {
             // Run only on a dedicated test desktop.
             // Let AppKit enter termination outside a main-queue callback so
             // the delegate's async shutdown can drain on the main actor.

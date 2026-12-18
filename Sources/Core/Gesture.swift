@@ -29,11 +29,11 @@ extension DragIntent {
 
 /// Track the route along one edge. A direct hit on the middle third differs
 /// from sliding into it from an outer third of the same display.
-public struct SnapPath {
+public struct SnapPath: Sendable {
     public private(set) var tile: Tile?
     public private(set) var screen: Display?
     private var edge: Edge?
-    private enum Edge { case left, right, bottom }
+    private enum Edge: Sendable { case left, right, bottom }
 
     public init() {}
 

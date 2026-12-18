@@ -7,8 +7,9 @@ extension Display {
     @MainActor static var connected: [Display] {
         let screens = NSScreen.screens
         guard let height = screens.first?.frame.maxY else { return [] }
-        return Display.ordered(screens.map { Display(bounds: flip($0.frame, height: height),
-                                     work: flip($0.visibleFrame, height: height)) })
+        return Display.ordered(screens.map {
+            Display(bounds: flip($0.frame, height: height), work: flip($0.visibleFrame, height: height))
+        })
     }
 }
 
@@ -145,7 +146,7 @@ final class WindowEngine {
         }
     }
 
-    func checkDrag(_ point: CGPoint, completion: @escaping @MainActor (Bool) -> Void) {
+    func checkDrag(_ point: CGPoint, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         guard !probing, let active = activeDrag else { return }
         probing = true
         worker.async { [state] in
@@ -164,7 +165,7 @@ final class WindowEngine {
     }
 
     func release(at point: CGPoint, path: SnapPath, gap: CGFloat,
-                 completion: @escaping @MainActor (WindowIssue?) -> Void) {
+                 completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
         worker.async { [state, running] in
             guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else { return }
             do {
@@ -184,7 +185,7 @@ final class WindowEngine {
     }
 
     func perform(_ action: Tile, gap: CGFloat, mode: RepeatMode,
-                 completion: @escaping @MainActor (WindowIssue?) -> Void) {
+                 completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
         // Preserve fast repeated presses in order, but bound the backlog for unresponsive apps.
         guard pending < 8 else { return }
         pending += 1
