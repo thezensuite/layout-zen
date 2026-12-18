@@ -236,3 +236,64 @@ extension WindowTests {
         XCTAssertEqual(placements.last(a)?.command.tile, .left)
     }
 }
+
+extension WindowTests {
+    func testFarRightPullDuringMotionAndAtPause() throws {
+        // Window positions and grip offsets from the macOS 27 report, in AX coordinates.
+        for (start, edge) in [(916, 1057), (928, 1050), (916, 1046), (928, 1053), (916, 1061)] {
+            let a = Fixture()
+            a.rect = CGRect(x: 170, y: 476, width: 570, height: 424)
+            let size = a.rect.size
+            var state = Placements<Fixture>()
+            XCTAssertNil(try state.arrange(.left, window: a, screens: [desktop], gap: 0, mode: .stay))
+            let intent = DragIntent(original: a.rect, start: CGPoint(x: start, y: 44))
+            a.rect.origin = CGPoint(x: 40, y: 110)
+            let grip = try XCTUnwrap(state.detach(a, intent: intent, pointer: { CGPoint(x: 1000, y: 124) },
+                                                 whileActive: { true }))
+            XCTAssertEqual(a.rect.maxX, 1032)
+            // AppKit continues moving the resized window after the initial AX placement.
+            a.rect.origin = CGPoint(x: edge - 600, y: 170)
+            let moving = CGPoint(x: 1030, y: 184)
+            try grip.correct(pointer: { moving }, whileActive: { true })
+            XCTAssertTrue(a.rect.contains(moving))
+            a.rect.origin = CGPoint(x: edge - 570, y: 206)
+            let pointer = CGPoint(x: 1060, y: 220)
+            try grip.correct(pointer: { pointer }, whileActive: { true })
+            XCTAssertTrue(a.rect.contains(pointer))
+            XCTAssertEqual(a.rect.maxX - pointer.x, 32)
+            XCTAssertEqual(a.rect.minY, 206)
+            XCTAssertEqual(a.rect.size, size)
+            let writes = a.writes
+            try grip.correct(pointer: { pointer }, whileActive: { true })
+            XCTAssertEqual(a.writes, writes)
+        }
+    }
+
+    func testGripLeavesLeftGrabAndCancelledOrResizedWindowsAlone() throws {
+        for x: CGFloat in [120, 928] {
+            let a = Fixture()
+            a.rect = CGRect(x: 170, y: 476, width: 570, height: 424)
+            var state = Placements<Fixture>()
+            XCTAssertNil(try state.arrange(.left, window: a, screens: [desktop], gap: 0, mode: .stay))
+            let intent = DragIntent(original: a.rect, start: CGPoint(x: x, y: 44))
+            a.rect.origin = CGPoint(x: 40, y: 110)
+            let grip = try state.detach(a, intent: intent, pointer: { CGPoint(x: x + 75, y: 124) },
+                                        whileActive: { true })
+            if x == 120 {
+                XCTAssertNil(grip)
+                XCTAssertEqual(a.rect.minX, 40)
+                continue
+            }
+            let follow = try XCTUnwrap(grip)
+            let writes = a.writes
+            let point = CGPoint(x: a.rect.maxX + 5, y: 124)
+            try follow.correct(pointer: { point }, whileActive: { false })
+            a.issue = .permission
+            XCTAssertThrowsError(try follow.correct(pointer: { point }, whileActive: { true }))
+            a.issue = nil
+            a.rect.size.width -= 20
+            try follow.correct(pointer: { point }, whileActive: { true })
+            XCTAssertEqual(a.writes, writes)
+        }
+    }
+}

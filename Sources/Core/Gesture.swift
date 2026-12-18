@@ -18,12 +18,21 @@ public struct DragIntent {
 }
 
 extension DragIntent {
-    /// Keep the title-bar grab inside the restored window without shifting a left-side grab.
-    public func detachedFrame(moving: CGRect, size: CGSize) -> CGRect {
-        let grip = start.x - original.minX
+    /// Only re-anchor a grab that would land at or beyond the narrower window's right edge.
+    public func restoredGrip(in size: CGSize) -> CGFloat? {
         let available = size.width - min(32, size.width / 2)
-        let shift = max(0, min(grip - available, moving.width - size.width))
-        return CGRect(origin: CGPoint(x: moving.minX + shift, y: moving.minY), size: size)
+        guard size.width < original.width, start.x - original.minX > available else { return nil }
+        return available
+    }
+
+    public func detachedFrame(moving: CGRect, size: CGSize, pointer: CGPoint? = nil) -> CGRect {
+        var origin = moving.origin
+        if let grip = restoredGrip(in: size) {
+            // The AX frame can lag behind the pointer while a window is being dragged.
+            let x = pointer?.x ?? (moving.minX + start.x - original.minX)
+            origin.x = (x - grip).rounded()
+        }
+        return CGRect(origin: origin, size: size)
     }
 }
 
