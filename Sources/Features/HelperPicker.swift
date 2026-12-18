@@ -21,9 +21,19 @@ final class HelperPicker: ObservableObject {
     var choose: ((WindowRef) -> Void)?
     var dismiss: (() -> Void)?
     var enablePreviews: (() -> Void)?
+    var visibleChanged: (([HelperCandidate]) -> Void)?
+    private var viewport = CGRect.zero
+    private var visible = [HelperCandidate]()
     private var keyboard = false
 
     func configure(_ items: [Item], size: CGSize, offerPermission: Bool, keyboard: Bool) {
+        // A minimized or retitled document must not inherit its last thumbnail.
+        if !images.isEmpty {
+            let unchanged = Set(items.compactMap { item in
+                self.items.contains { $0.candidate == item.candidate } ? item.id : nil
+            })
+            images = offerPermission ? [:] : images.filter { unchanged.contains($0.key) }
+        }
         self.items = items
         self.offerPermission = offerPermission
         self.keyboard = keyboard
@@ -36,8 +46,20 @@ final class HelperPicker: ObservableObject {
             expandedCards: items.map { $0.candidate.minimized || $0.candidate.previewID == nil })
         frames = result.frames.map { $0.offsetBy(dx: horizontal, dy: 44) }
         documentHeight = result.height + 68
+        updateViewport(viewport)
         if !keyboard { focused = nil }
         else if !items.contains(where: { $0.id == focused }) { focused = items.first?.id }
+    }
+
+    /// Request only cards that are actually inside the scrolling viewport.
+    func updateViewport(_ bounds: CGRect) {
+        viewport = bounds
+        let next = offerPermission ? [] : zip(items, frames).compactMap { item, frame in
+            frame.intersects(bounds) ? item.candidate : nil
+        }
+        guard next != visible else { return }
+        visible = next
+        visibleChanged?(next)
     }
 
     var usesKeyboard: Bool { keyboard }
@@ -115,8 +137,18 @@ struct HelperPickerView: View {
                                 .id(item.id)
                             }
                         }
-                        .background(Color.clear.contentShape(Rectangle()).onTapGesture { picker.dismiss?() })
-                    }.onChange(of: picker.focused) { _, id in
+                        .background {
+                            GeometryReader { document in
+                                let y = document.frame(in: .named("helperViewport")).minY
+                                let height = size.height - 2 * HelperCards.inset(for: size) - (picker.offerPermission ? 48 : 0)
+                                Color.clear.contentShape(Rectangle()).onTapGesture { picker.dismiss?() }
+                                    .onChange(of: CGRect(x: 0, y: -y, width: size.width, height: max(1, height)),
+                                              initial: true) { _, bounds in picker.updateViewport(bounds) }
+                            }
+                        }
+                    }
+                    .coordinateSpace(name: "helperViewport")
+                    .onChange(of: picker.focused) { _, id in
                         if let id { proxy.scrollTo(id) }
                     }
                 }

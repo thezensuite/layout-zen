@@ -102,6 +102,7 @@ struct ProductSettings: View {
     @ObservedObject var model: Model
     @ObservedObject var services: ZenServices
     var initial: ZenSection = .primary
+    @State private var offerHelperPreviews = false
 
     var body: some View {
         ZenSettings(tabs: ZenTabs("Layouts", "Shortcuts"), services: services, height: 526,
@@ -159,7 +160,10 @@ struct ProductSettings: View {
                 if model.drag {
                     ZenHint("Drag to edges or corners. Slide from an outer third to the middle for ⅔. Esc cancels. For duplicate previews, turn off macOS tiling in Desktop & Dock.")
                 }
-                Toggle(isOn: $model.layoutHelper) {
+                Toggle(isOn: Binding(get: { model.layoutHelper }, set: { enabled in
+                    model.layoutHelper = enabled
+                    offerHelperPreviews = enabled && !model.helperThumbnails && !services.isPreview
+                })) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Layout Helper")
                         Text(model.stageManager ? "Unavailable while Stage Manager is on."
@@ -169,6 +173,12 @@ struct ProductSettings: View {
                 }
                 .accessibilityIdentifier("layoutHelper")
                 .disabled(model.stageManager && !model.layoutHelper)
+                .alert("Enable window thumbnails?", isPresented: $offerHelperPreviews) {
+                    Button("Enable Window Thumbnails…") { model.requestThumbnails?() }
+                    Button("Use Icons and Titles", role: .cancel) {}
+                } message: {
+                    Text("Thumbnails use Screen Recording access. Layout Helper works with icons and titles alone. Images stay in memory only while you choose a window.")
+                }
                 if model.layoutHelper && !model.stageManager {
                     Toggle("Also show for shortcuts and menu commands", isOn: $model.helperCommands)
                         .accessibilityIdentifier("helperCommands")

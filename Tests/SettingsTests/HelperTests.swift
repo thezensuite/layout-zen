@@ -149,12 +149,29 @@ final class HelperTests: XCTestCase {
         }
     }
 
+    @MainActor func testChangedCandidatesAndRevocationDiscardPreviousImages() {
+        let picker = HelperPicker()
+        let size = CGSize(width: 580, height: 360)
+        let a = HelperPicker.Item(candidate: candidate(1), icon: nil, current: false)
+        let b = HelperPicker.Item(candidate: candidate(2), icon: nil, current: false)
+        let renamed = HelperPicker.Item(candidate: candidate(1, title: "New title"), icon: nil, current: false)
+        picker.configure([a, b], size: size, offerPermission: false, keyboard: true)
+        picker.images = [a.id: NSImage(size: size), b.id: NSImage(size: size)]
+        picker.configure([renamed, b], size: size, offerPermission: false, keyboard: true)
+        XCTAssertNil(picker.images[a.id])
+        XCTAssertNotNil(picker.images[b.id])
+        picker.configure([renamed, b], size: size, offerPermission: true, keyboard: true)
+        XCTAssertTrue(picker.images.isEmpty)
+    }
+
     @MainActor func testLongChooserScrollsToKeyboardSelection() throws {
         prepareTestApplication()
         let picker = HelperPicker()
         let size = CGSize(width: 462, height: 378)
         let items = (1...26).map { HelperPicker.Item(candidate: candidate(Int32($0)), icon: nil, current: false) }
-        picker.configure(items, size: size, offerPermission: true, keyboard: true)
+        var visible = [HelperCandidate]()
+        picker.visibleChanged = { visible = $0 }
+        picker.configure(items, size: size, offerPermission: false, keyboard: true)
         let host = NSHostingView(rootView: HelperPickerView(picker: picker, size: size))
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
                               backing: .buffered, defer: false)
@@ -174,15 +191,21 @@ final class HelperTests: XCTestCase {
         layout()
         let scroll = try XCTUnwrap(scrollView(host))
         let start = scroll.documentVisibleRect
+        XCTAssertEqual(visible.first, items.first?.candidate)
+        XCTAssertLessThan(visible.count, items.count)
         XCTAssertGreaterThan(picker.documentHeight, 2 * size.height)
         XCTAssertTrue(picker.key(123))
         layout()
         XCTAssertEqual(picker.focused, items.last?.id)
         XCTAssertGreaterThan(abs(scroll.documentVisibleRect.minY - start.minY), size.height)
+        XCTAssertEqual(visible.last, items.last?.candidate)
         XCTAssertTrue(picker.key(124))
         layout()
         XCTAssertEqual(picker.focused, items.first?.id)
         XCTAssertEqual(scroll.documentVisibleRect.minY, start.minY, accuracy: 56)
+        XCTAssertEqual(visible.first, items.first?.candidate)
+        picker.configure(items, size: size, offerPermission: true, keyboard: true)
+        XCTAssertTrue(visible.isEmpty)
     }
 
     @MainActor func testChooserAndEnabledSettingsInBothAppearances() throws {

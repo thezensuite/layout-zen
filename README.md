@@ -61,7 +61,7 @@ Turn on **Settings → Layouts → Layout Helper** to choose a neighbor after a 
 - Click a card or use arrows or Tab, then Return or Space. The first arrow or Tab reveals focus after a drag. A shortcut starts with the first card focused. A minimized window restores only when selected.
 - Continue in reading order until all regions are filled or there are no more candidates. Press Esc, click × or click outside to stop. Windows already placed stay in position. Use **Restore** on each window separately.
 
-The chooser lists standard windows of visible apps on the same display, including minimized windows. Icons and titles work with Accessibility alone. Choose **Enable Window Thumbnails…** in the picker or turn on **Window thumbnails** in Layouts to request Screen Recording access. LayoutZen uses temporary, per-window images only while choosing. Nothing is saved to disk. Minimized, ambiguous or unavailable previews fall back to icons. See [NOTICE](NOTICE) for Rectangle attribution.
+The chooser lists standard windows of visible apps on the same display, including minimized windows. Icons and titles work with Accessibility alone. When enabling the helper, choose **Use Icons and Titles** or **Enable Window Thumbnails…**. You can also enable thumbnails later in the picker or in Layouts. Only thumbnails need Screen Recording access. LayoutZen uses temporary, per-window images only while choosing. Nothing is saved to disk. Minimized, ambiguous or unavailable previews fall back to icons. See [NOTICE](NOTICE) for Rectangle attribution.
 
 ### Updates
 

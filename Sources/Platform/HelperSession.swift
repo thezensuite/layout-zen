@@ -80,6 +80,7 @@ final class HelperSession {
         picker.choose = { [weak self] ref in self?.select(ref) }
         picker.dismiss = { [weak self] in self?.cancel() }
         picker.enablePreviews = { [weak self] in self?.model.requestThumbnails?() }
+        picker.visibleChanged = { [weak self] items in self?.loadPreviews(items) }
     }
 
     func cancel() {
@@ -157,10 +158,6 @@ final class HelperSession {
             HelperPicker.Item(candidate: candidate, icon: NSRunningApplication(processIdentifier: candidate.pid)?.icon,
                               current: !candidate.minimized && candidate.frame.near(layout.cells[next]))
         }
-        previews?.cancel()
-        picker.images = offer ? [:] : picker.images.filter { ref, _ in
-            candidates.contains { $0.ref == ref && $0.previewID != nil }
-        }
         picker.configure(items, size: frame.size, offerPermission: offer, keyboard: keyboard)
         if reset {
             hide()
@@ -178,12 +175,24 @@ final class HelperSession {
             self.panel = panel
             panel.makeKeyAndOrderFront(nil)
         }
-        if !offer {
-            let pending = candidates.filter { $0.previewID != nil && picker.images[$0.ref] == nil }
-            previews = Task { [weak self] in
-                await HelperPreviews.load(Array(pending.prefix(48))) { ref, image in
-                    self?.picker.images[ref] = image
-                }
+    }
+
+    private func loadPreviews(_ items: [HelperCandidate]) {
+        previews?.cancel()
+        guard !items.isEmpty, !picker.busy, model.helperThumbnails, valid else {
+            picker.images = [:]
+            return
+        }
+        let visible = Set(items.map(\.ref))
+        picker.images = picker.images.filter { visible.contains($0.key) }
+        let pending = items.filter { $0.previewID != nil && picker.images[$0.ref] == nil }
+        guard !pending.isEmpty else { return }
+        previews = Task { [weak self] in
+            // Coalesce scrolling without capturing windows that already left the viewport.
+            try? await Task.sleep(for: .milliseconds(75))
+            guard !Task.isCancelled else { return }
+            await HelperPreviews.load(pending) { ref, image in
+                self?.picker.images[ref] = image
             }
         }
     }
