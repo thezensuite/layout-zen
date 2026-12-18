@@ -149,6 +149,42 @@ final class HelperTests: XCTestCase {
         }
     }
 
+    @MainActor func testLongChooserScrollsToKeyboardSelection() throws {
+        prepareTestApplication()
+        let picker = HelperPicker()
+        let size = CGSize(width: 462, height: 378)
+        let items = (1...26).map { HelperPicker.Item(candidate: candidate(Int32($0)), icon: nil, current: false) }
+        picker.configure(items, size: size, offerPermission: true, keyboard: true)
+        let host = NSHostingView(rootView: HelperPickerView(picker: picker, size: size))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func layout() {
+            for _ in 0..<3 {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+            }
+        }
+        func scrollView(_ view: NSView) -> NSScrollView? {
+            if let value = view as? NSScrollView { return value }
+            return view.subviews.compactMap { scrollView($0) }.first
+        }
+        layout()
+        let scroll = try XCTUnwrap(scrollView(host))
+        let start = scroll.documentVisibleRect
+        XCTAssertGreaterThan(picker.documentHeight, 2 * size.height)
+        XCTAssertTrue(picker.key(123))
+        layout()
+        XCTAssertEqual(picker.focused, items.last?.id)
+        XCTAssertGreaterThan(abs(scroll.documentVisibleRect.minY - start.minY), size.height)
+        XCTAssertTrue(picker.key(124))
+        layout()
+        XCTAssertEqual(picker.focused, items.first?.id)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, start.minY, accuracy: 56)
+    }
+
     @MainActor func testChooserAndEnabledSettingsInBothAppearances() throws {
         prepareTestApplication()
         let model = Model()

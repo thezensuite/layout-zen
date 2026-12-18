@@ -77,6 +77,23 @@ final class HelperPicker: ObservableObject {
     }
 }
 
+/// Give each card a real document frame so keyboard focus scrolls to its visible position.
+private struct CardLayout: Layout {
+    let frames: [CGRect]
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? frames.map(\.maxX).max() ?? 0, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+
 @MainActor
 struct HelperPickerView: View {
     @ObservedObject var picker: HelperPicker
@@ -89,19 +106,16 @@ struct HelperPickerView: View {
             VStack(spacing: 0) {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        ZStack(alignment: .topLeading) {
-                            Color.clear.contentShape(Rectangle()).onTapGesture { picker.dismiss?() }
-                            ForEach(Array(zip(picker.items, picker.frames)), id: \.0.id) { item, frame in
+                        CardLayout(frames: picker.frames, height: picker.documentHeight) {
+                            ForEach(picker.items) { item in
                                 HelperCard(item: item, image: picker.images[item.id],
                                            focused: picker.focused == item.id) {
                                     picker.select(item.id, mouse: true)
                                 }
-                                .frame(width: frame.width, height: frame.height)
-                                .offset(x: frame.minX, y: frame.minY)
                                 .id(item.id)
                             }
                         }
-                        .frame(maxWidth: .infinity).frame(height: picker.documentHeight)
+                        .background(Color.clear.contentShape(Rectangle()).onTapGesture { picker.dismiss?() })
                     }.onChange(of: picker.focused) { _, id in
                         if let id { proxy.scrollTo(id) }
                     }
