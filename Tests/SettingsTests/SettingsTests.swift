@@ -48,16 +48,24 @@ final class SettingsTests: XCTestCase {
         }
     }
 
-    @MainActor func testAutomaticUpdateControls() throws {
+    @MainActor func testAutomaticAndManualUpdateControlsInBothAppearances() throws {
         let model = Model()
-        let services = ZenServices(previewLogin: .off, trusted: false, updates: .automatic)
-        let view = ProductSettings(model: model, services: services, initial: .system)
         for dark in [false, true] {
-            let image = try ZenSnapshot.render(view, dark: dark)
+            func render(_ state: ZenUpdateState) throws -> Data {
+                let services = ZenServices(previewLogin: .off, trusted: false, updates: state)
+                let view = ProductSettings(model: model, services: services, initial: .system)
+                return try ZenSnapshot.render(view, dark: dark)
+            }
+            let automatic = try render(.automatic)
+            let manual = try render(.manual)
+            XCTAssertNotEqual(automatic, manual)
+            XCTAssertNotEqual(manual, try render(.unavailable))
             if let output = ProcessInfo.processInfo.environment["ZEN_SNAPSHOT_OUTPUT"], !output.isEmpty {
                 let dir = URL(fileURLWithPath: output)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                try image.write(to: dir.appendingPathComponent(dark ? "updates-dark.png" : "updates-light.png"))
+                let style = dark ? "dark" : "light"
+                try automatic.write(to: dir.appendingPathComponent("updates-\(style).png"))
+                try manual.write(to: dir.appendingPathComponent("manual-\(style).png"))
             }
         }
     }
