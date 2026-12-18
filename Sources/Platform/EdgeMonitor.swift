@@ -96,6 +96,7 @@ final class EdgeMonitor {
         }
         if confirmed {
             if previous.tile != path.tile || previous.screen != path.screen { update() }
+            engine.followGrip()
             return
         }
         guard event.timestamp - lastProbe > 0.045 else { return }

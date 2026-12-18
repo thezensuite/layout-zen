@@ -115,6 +115,7 @@ protocol ArrangedWindow: Equatable {
 private final class WindowState: @unchecked Sendable {
     var placements = Placements<WindowRef>()
     var drag: (window: WindowRef, intent: DragIntent, baseline: CGRect)?
+    var grip: RestoredGrip<WindowRef>?
     var moved = false
 
     func confirm(_ pointer: CGPoint) -> Bool {
@@ -129,15 +130,20 @@ final class WindowEngine {
     private let state = WindowState()
     private let worker = DispatchQueue(label: "Window arrangement", qos: .userInitiated)
     private var activeDrag: OSAllocatedUnfairLock<Bool>?
+    private var followingGrip = false
     private var probing = false
     private var pending = 0
     private let running = OSAllocatedUnfairLock(initialState: true)
+    private let interaction = OSAllocatedUnfairLock(initialState: 0)
 
     func startDrag(_ point: CGPoint) {
+        interaction.withLock { $0 += 1 }
+        followingGrip = false
         let active = OSAllocatedUnfairLock(initialState: true)
         activeDrag = active
         worker.async { [state] in
             state.drag = nil
+            state.grip = nil
             state.moved = false
             guard active.withLock({ $0 }), let w = WindowRef.under(point),
                   let frame = try? w.frame(), frame.contains(point) else { return }
@@ -152,30 +158,55 @@ final class WindowEngine {
         worker.async { [state] in
             let moved = active.withLock { $0 } && state.confirm(point)
             if moved, let drag = state.drag {
-                try? state.placements.detach(drag.window, intent: drag.intent, whileActive: { active.withLock { $0 } })
+                state.grip = try? state.placements.detach(drag.window, intent: drag.intent,
+                    pointer: { CGEvent(source: nil)?.location ?? point }, whileActive: { active.withLock { $0 } })
             }
-            DispatchQueue.main.async { self.probing = false; completion(moved) }
+            DispatchQueue.main.async { [follow = state.grip != nil] in
+                self.probing = false
+                guard active.withLock({ $0 }) else { return }
+                self.followingGrip = follow
+                self.followGrip()
+                completion(moved)
+            }
+        }
+    }
+
+    /// Coalesce drag events into one trailing sample, including when the pointer pauses before mouse-up.
+    func followGrip() {
+        guard followingGrip, !probing, let active = activeDrag else { return }
+        probing = true
+        worker.asyncAfter(deadline: .now() + 0.025) { [state] in
+            if active.withLock({ $0 }) {
+                try? state.grip?.correct(pointer: { CGEvent(source: nil)?.location },
+                                         whileActive: { active.withLock { $0 } })
+            }
+            DispatchQueue.main.async { self.probing = false }
         }
     }
 
     func clearDrag() {
         activeDrag?.withLock { $0 = false }
         activeDrag = nil
-        worker.async { [state] in state.drag = nil; state.moved = false }
+        followingGrip = false
+        worker.async { [state] in state.drag = nil; state.grip = nil; state.moved = false }
     }
 
     func release(at point: CGPoint, path: SnapPath, gap: CGFloat,
                  completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
-        worker.async { [state, running] in
+        let token = interaction.withLock { $0 }
+        worker.async { [state, running, interaction] in
             guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else { return }
             do {
                 if let tile = path.tile, let screen = path.screen {
                     let issue = try state.placements.arrange(tile, window: drag.window, screens: [screen],
                         destination: screen, original: drag.baseline, gap: gap, mode: .stay)
                     DispatchQueue.main.async { completion(issue) }
+                } else if let grip = state.grip {
+                    try grip.correct(pointer: { point }, whileActive: { interaction.withLock { $0 == token } })
                 } else {
                     // A quick pull may have ended before the first probe finished.
-                    try state.placements.detach(drag.window, intent: drag.intent, whileActive: { running.withLock { $0 } })
+                    try state.placements.detach(drag.window, intent: drag.intent, pointer: { point },
+                                                whileActive: { interaction.withLock { $0 == token } })
                 }
             } catch {
                 let issue = error as? WindowIssue ?? .unavailable
@@ -189,20 +220,52 @@ final class WindowEngine {
         // Preserve fast repeated presses in order, but bound the backlog for unresponsive apps.
         guard pending < 8 else { return }
         pending += 1
+        let token = interaction.withLock { $0 += 1; return $0 }
         let screens = Display.connected
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         worker.async { [state, running] in
             guard running.withLock({ $0 }) else { return }
             let result: WindowIssue?
+            var delay: TimeInterval?
             do {
                 let window = try WindowRef.focused(pid: pid)
                 result = try state.placements.arrange(action, window: window, screens: screens, gap: gap, mode: mode)
+                delay = state.placements.restoreDelay
             } catch { result = error as? WindowIssue ?? .unavailable }
-            DispatchQueue.main.async { self.pending -= 1; completion(result) }
+            DispatchQueue.main.async { [delay] in
+                self.pending -= 1
+                if let delay {
+                    self.verifyRestore(after: delay, token: token, screens: screens, completion: completion)
+                } else { completion(result) }
+            }
+        }
+    }
+
+    // Never sleep on the AX queue or move a window after another user interaction.
+    private func verifyRestore(after delay: TimeInterval, token: Int, screens: [Display], retry: Bool = true,
+                               completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.interaction.withLock({ $0 == token }), screens == Display.connected else { return }
+            self.worker.async { [state = self.state, interaction = self.interaction] in
+                let result: WindowIssue?
+                do {
+                    result = try state.placements.verifyRestore(retry: retry) { interaction.withLock { $0 == token } }
+                } catch { result = error as? WindowIssue ?? .unavailable }
+                DispatchQueue.main.async {
+                    guard interaction.withLock({ $0 == token }) else { return }
+                    if retry, result == nil {
+                        // Count from the completed AX write, even if the app took time to respond.
+                        self.verifyRestore(after: 0.2, token: token, screens: screens, retry: false, completion: completion)
+                    } else {
+                        completion(result)
+                    }
+                }
+            }
         }
     }
 
     func stop() async {
+        interaction.withLock { $0 += 1 }
         running.withLock { $0 = false }
         clearDrag()
         await withCheckedContinuation { continuation in
@@ -214,30 +277,71 @@ final class WindowEngine {
     }
 }
 
+private extension CGRect {
+    func matches(_ target: CGRect) -> Bool {
+        abs(width - target.width) <= 2 && abs(height - target.height) <= 2 &&
+            abs(minX - target.minX) <= 2 && abs(minY - target.minY) <= 2
+    }
+}
+
+/// AppKit can keep moving a window after its first AX resize. Only nudge its horizontal
+/// position when the original right-hand grab is about to slip out of the restored frame.
+struct RestoredGrip<Window: ArrangedWindow> {
+    let window: Window
+    let size: CGSize
+    let offset: CGFloat
+
+    func correct(pointer: () -> CGPoint?, whileActive: () -> Bool) throws {
+        guard whileActive() else { return }
+        try window.validate()
+        let frame = try window.frame()
+        guard frame.size == size, let point = pointer(), whileActive(),
+              frame.maxX - point.x < (size.width - offset) / 2 else { return }
+        var target = frame
+        target.origin.x = (point.x - offset).rounded()
+        _ = try window.apply(target, current: frame)
+    }
+}
+
 /// Keep successful placements separate for each window, even within the same app.
 struct Placements<Window: ArrangedWindow> {
-    private var history: [(window: Window, placement: Arrangement)] = []
+    private struct TopDrop {
+        let time: TimeInterval
+        let screen: Display
+        let maximized: CGRect
+    }
+    private var history: [(window: Window, placement: Arrangement, drop: TopDrop?)] = []
+    private var restoring: (window: Window, target: CGRect, drop: TopDrop, delay: TimeInterval)?
+    var restoreDelay: TimeInterval? { restoring?.delay }
 
     func last(_ window: Window) -> Arrangement? {
         history.last { $0.window == window }?.placement
     }
 
-    mutating func detach(_ window: Window, intent: DragIntent, whileActive: () -> Bool) throws {
+    @discardableResult
+    mutating func detach(_ window: Window, intent: DragIntent, pointer: () -> CGPoint? = { nil },
+                         whileActive: () -> Bool) throws -> RestoredGrip<Window>? {
         guard let saved = last(window), saved.result == intent.original,
-              saved.original.size != intent.original.size else { return }
+              saved.original.size != intent.original.size else { return nil }
         try window.validate()
         let frame = try window.frame()
-        guard frame.size == intent.original.size, whileActive() else { return }
-        let target = intent.detachedFrame(moving: frame, size: saved.original.size)
+        guard frame.size == intent.original.size, whileActive() else { return nil }
+        let target = intent.detachedFrame(moving: frame, size: saved.original.size, pointer: pointer())
         _ = try window.apply(target, current: frame)
         history.removeAll { $0.window == window }
+        // The resize itself may still be in flight. Follow only once the requested size is observed.
+        guard let offset = intent.restoredGrip(in: target.size) else { return nil }
+        return RestoredGrip(window: window, size: target.size, offset: offset)
     }
 
     mutating func arrange(_ action: Tile, window: Window, screens: [Display], destination: Display? = nil,
-                          original: CGRect? = nil, gap: CGFloat, mode: RepeatMode) throws -> WindowIssue? {
+                          original: CGRect? = nil, gap: CGFloat, mode: RepeatMode,
+                          now: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> WindowIssue? {
+        restoring = nil
         try window.validate()
         let frame = try window.frame()
-        let previous = last(window)
+        let entry = history.last { $0.window == window }
+        let previous = entry?.placement
         guard var screen = destination ?? Display.containing(frame, in: screens) else { throw WindowIssue.focus }
         var command = LayoutCommand(action)
         if destination == nil, let previous, previous.result == frame {
@@ -259,14 +363,40 @@ struct Placements<Window: ArrangedWindow> {
         let before = original ?? frame
         let saved = previous?.baseline(before: before) ?? before
         let final = target == frame ? frame : try window.apply(target, current: frame)
-        let exact = abs(final.width-target.width) <= 2 && abs(final.height-target.height) <= 2 &&
-            abs(final.minX-target.minX) <= 2 && abs(final.minY-target.minY) <= 2
+        // Native top-edge tiling can finish after AX has already reported a successful restore.
+        // Keep the original intact until a later read confirms that the position held.
+        if action == .restore, let drop = entry?.drop, now - drop.time < 1.5, screens.contains(drop.screen) {
+            restoring = (window, target, drop, max(0.2, drop.time + 1.1 - now))
+            return nil
+        }
+        let exact = final.matches(target)
         history.removeAll { $0.window == window }
         if action != .restore || !exact {
             if history.count >= 80 { history.removeFirst() }
             let placement = Arrangement(original: action == .restore ? target : saved, result: final, command: command)
-            history.append((window, placement))
+            let drop = action == .maximize && destination != nil
+                ? TopDrop(time: now, screen: screen, maximized: target) : nil
+            history.append((window, placement, drop))
         }
         return exact ? nil : .constrained
+    }
+
+    mutating func verifyRestore(retry: Bool, whileActive: () -> Bool) throws -> WindowIssue? {
+        guard let check = restoring, whileActive() else { return nil }
+        defer { if !retry { restoring = nil } }
+        try check.window.validate()
+        let frame = try check.window.frame()
+        guard whileActive() else { return nil }
+        if retry {
+            // Only undo a return to a known maximize frame. Respect manual moves and size constraints.
+            if !frame.matches(check.target),
+               frame.matches(check.drop.maximized) || frame.matches(check.drop.screen.work) {
+                _ = try check.window.apply(check.target, current: frame)
+            }
+        } else {
+            guard frame.matches(check.target) else { return .constrained }
+            history.removeAll { $0.window == check.window }
+        }
+        return nil
     }
 }

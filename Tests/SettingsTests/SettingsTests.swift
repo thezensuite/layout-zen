@@ -93,7 +93,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(model.keys.values.allSatisfy { $0.valid })
         let first = model.keys[.left]
         model.assign(model.keys[.right], to: .left)
-        XCTAssertNotNil(model.message)
+        XCTAssertNotNil(model.shortcutWarning)
         XCTAssertEqual(model.keys[.left], first)
         model.assign(BindingKey(code: 0, modifiers: 0), to: .left)
         XCTAssertEqual(model.keys[.left], first)

@@ -53,13 +53,20 @@ struct BindingKey: Codable, Hashable {
         Self.names[code] != nil && modifiers & UInt32(optionKey | controlKey | cmdKey) != 0 &&
             modifiers & ~UInt32(optionKey | controlKey | cmdKey | shiftKey) == 0
     }
-    var label: String {
-        var text = ""
-        if modifiers & UInt32(controlKey) != 0 { text += "⌃" }
-        if modifiers & UInt32(optionKey) != 0 { text += "⌥" }
-        if modifiers & UInt32(shiftKey) != 0 { text += "⇧" }
-        if modifiers & UInt32(cmdKey) != 0 { text += "⌘" }
-        return text + (Self.names[code] ?? "?")
+    var label: String { description(spoken: false) }
+    var accessibilityLabel: String { description(spoken: true) }
+
+    private func description(spoken: Bool) -> String {
+        let parts = [(controlKey, "⌃", "Control"), (optionKey, "⌥", "Option"),
+                     (shiftKey, "⇧", "Shift"), (cmdKey, "⌘", "Command")]
+        var words = parts.compactMap { flag, symbol, name in
+            modifiers & UInt32(flag) == 0 ? nil : (spoken ? name : symbol)
+        }
+        let key = Self.names[code] ?? "?"
+        let names = ["←": "Left Arrow", "→": "Right Arrow", "↑": "Up Arrow", "↓": "Down Arrow",
+                     "⌫": "Delete", "↩": "Return", "−": "Minus", "=": "Equal"]
+        words.append(spoken ? names[key] ?? key : key)
+        return words.joined(separator: spoken ? " " : "")
     }
     init(code: Int, modifiers: UInt32) { self.code = code; self.modifiers = modifiers }
     init(_ e: NSEvent) {
@@ -79,7 +86,13 @@ final class Model: ObservableObject {
     @Published var repeatMode: RepeatMode { didSet { defaults?.set(repeatMode.rawValue, forKey: "repeatMode") } }
     @Published private(set) var keys: [Tile: BindingKey]
     @Published var conflicts: Set<Tile> = []
-    @Published var recording: Tile? { didSet { reconfigure?() } }
+    @Published var recording: Tile? {
+        didSet {
+            shortcutWarning = nil
+            reconfigure?()
+        }
+    }
+    @Published private(set) var shortcutWarning: String?
     @Published var message: String?
     var reconfigure: (() -> Void)?
     private let defaults: UserDefaults?
@@ -103,11 +116,24 @@ final class Model: ObservableObject {
         } else { keys = BindingKey.defaults }
     }
 
+    func handleRecording(_ event: NSEvent) -> Bool {
+        guard let tile = recording else { return false }
+        if event.keyCode == 53 {
+            recording = nil
+        } else if !event.isARepeat {
+            assign(BindingKey(event), to: tile)
+        }
+        return true
+    }
+
     func assign(_ key: BindingKey?, to tile: Tile) {
         if let key {
-            guard key.valid else { message = "Use Control, Option or Command with a supported key."; return }
+            guard key.valid else {
+                shortcutWarning = "Use Control, Option or Command with a supported key."
+                return
+            }
             if let other = keys.first(where: { $0.key != tile && $0.value == key }) {
-                message = "Already assigned to " + other.key.title + "."
+                shortcutWarning = "Already assigned to " + other.key.title + "."
                 return
             }
         }

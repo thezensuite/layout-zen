@@ -37,15 +37,7 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            if let tile = self.model.recording {
-                if event.keyCode == 53 {
-                    self.model.recording = nil
-                    self.model.message = nil
-                } else if !event.isARepeat {
-                    self.model.assign(BindingKey(event), to: tile)
-                }
-                return nil
-            }
+            if self.model.handleRecording(event) { return nil }
             guard self.panel.isKeyWindow else { return event }
             if event.keyCode == 53 { self.dismiss(); return nil }
             if ZenStatusMenu.isSettingsShortcut(event) { self.settings(); return nil }
