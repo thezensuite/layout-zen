@@ -53,7 +53,11 @@ Drag a title bar until the pointer reaches a target. Release to accept the previ
 
 Slide from an outer third along the same edge into the middle to cover two thirds. Going straight to the middle gives just the middle third. **Layouts** controls drag snapping and the gap between windows (0–32 pt). On macOS 15 and later, if two previews appear, turn off the competing macOS tiling options in Desktop & Dock or disable this app's drag feature. LayoutZen never writes system tiling settings.
 
-**System** contains login and permission controls. Update checks stay disabled until the first signed release.
+### Updates
+
+Open **Settings → System** to manage login, Accessibility and updates. **Auto Update** is on by default. LayoutZen checks daily, downloads a signed update in the background and installs it when you quit. Turn it off to check manually with **Check Now**.
+
+Coming from Preview 1 or 2? Quit LayoutZen, drag the first stable release into Applications and replace the preview once. Both previews lack the public key required to verify updates. Your shortcuts and layout settings use the same app identity. If window controls stop working, check Accessibility for the new copy.
 
 ## Build and test
 

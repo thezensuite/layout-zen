@@ -48,6 +48,20 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    @MainActor func testAutomaticUpdateControls() throws {
+        let model = Model()
+        let services = ZenServices(previewLogin: .off, trusted: false, updates: .automatic)
+        let view = ProductSettings(model: model, services: services, initial: .system)
+        for dark in [false, true] {
+            let image = try ZenSnapshot.render(view, dark: dark)
+            if let output = ProcessInfo.processInfo.environment["ZEN_SNAPSHOT_OUTPUT"], !output.isEmpty {
+                let dir = URL(fileURLWithPath: output)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try image.write(to: dir.appendingPathComponent(dark ? "updates-dark.png" : "updates-light.png"))
+            }
+        }
+    }
+
     @MainActor func testPanelWithAndWithoutPermission() throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("References")

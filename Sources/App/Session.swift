@@ -93,6 +93,16 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
     @objc private func restore() { run(.restore) }
 
     @objc private func smokeTest() {
+        // The standalone host starts Sparkle after activating this session.
+        precondition(context.services.updates != .unavailable, "Sparkle failed to start")
+        if ProcessInfo.processInfo.environment["ZEN_TEST_UPDATES"] == "1" {
+            // Exercise the real updater only on a fresh CI runner.
+            precondition(context.services.updates == .automatic)
+            context.services.setAutomaticUpdates(false)
+            precondition(context.services.updates == .manual)
+            context.services.setAutomaticUpdates(true)
+            precondition(context.services.updates == .automatic)
+        }
         present()
         precondition(panel.isVisible)
         settings()

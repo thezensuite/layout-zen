@@ -26,6 +26,8 @@ jobs:
           arch: arm64
       - name: Check menu and settings lifecycle on the runner
         timeout-minutes: 2
+        env:
+          ZEN_TEST_UPDATES: '1'
         run: ./Tests/Live/smoke.sh
       - name: Save synthetic UI renders for review
         if: always()

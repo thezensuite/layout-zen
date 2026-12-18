@@ -7,6 +7,6 @@
   "secondaryTab": "Shortcuts",
   "symbol": "split",
   "minimumSystem": "14.0",
-  "capabilities": ["login", "accessibility", "globalShortcut"],
+  "capabilities": ["login", "accessibility", "updates", "globalShortcut"],
   "shortcut": "⌃⌥←"
 }
