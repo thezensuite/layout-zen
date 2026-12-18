@@ -1,0 +1,170 @@
+name: Zen Suite plugin
+on:
+  workflow_run:
+    workflows: [LayoutZen published]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: suite-plugin
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'thezensuite/layout-zen' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.event == 'release' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    permissions: {contents: read, actions: read}
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      product: ${{ steps.plan.outputs.product }}
+      version: ${{ steps.plan.outputs.version }}
+      asset: ${{ steps.plan.outputs.asset }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: &sdk
+          repository: thezensuite/zen-suite
+          ref: 2dad2f182ddcbdefb42dc5b7dffdcd15a2d5373b
+          path: sdk
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B sdk/ci/plugin.py plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.sha != ''
+    runs-on: macos-15
+    permissions: {contents: read}
+    env:
+      ZEN_VERSION: ${{ needs.plan.outputs.version }}
+      ZEN_PRODUCT: ${{ needs.plan.outputs.product }}
+      ZEN_PLUGIN_SOURCE: ${{ github.workspace }}/utility
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: *sdk
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: utility
+          persist-credentials: false
+      - id: pack
+        working-directory: sdk
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          ./build.sh
+          git diff --exit-code -- Package.resolved
+          ./Tools/check-package.sh
+          python3 -B ci/check_download.py
+          python3 -B ci/plugin.py stage
+          echo "digest=$(shasum -a 256 "$RUNNER_TEMP/candidate.dylib" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: plugin-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate.dylib
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: [plan, build]
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 120
+    permissions: {actions: read, contents: read}
+    env:
+      ZEN_ASSET: ${{ needs.plan.outputs.asset }}
+      ZEN_PRODUCT: ${{ needs.plan.outputs.product }}
+      ZEN_VERSION: ${{ needs.plan.outputs.version }}
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: *sdk
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Check plugin digest and Apple intermediate
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          swiftc sdk/ci/AppleEnvelope.swift -o "$RUNNER_TEMP/open-apple"
+          cd "$RUNNER_TEMP"
+          test "$(shasum -a 256 candidate.dylib | cut -d' ' -f1)" = "$DIGEST"
+          test "$(lipo -archs candidate.dylib)" = arm64
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o DeveloperIDG2CA.cer https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          echo 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  DeveloperIDG2CA.cer' | shasum -a 256 -c -
+      - name: Sign and notarize the single module
+        working-directory: sdk
+        env:
+          ZEN_APPLE_ENVELOPE_V1: ${{ secrets.ZEN_APPLE_ENVELOPE_V1 }}
+          ZEN_APPLE_RELEASE_KEY_V1: ${{ secrets.ZEN_APPLE_RELEASE_KEY_V1 }}
+        run: python3 -B ci/apple.py
+      - id: pack
+        run: echo "digest=$(shasum -a 256 "$RUNNER_TEMP/$ZEN_ASSET" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: signed-plugin-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.ZEN_ASSET }}
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: [plan, sign]
+    runs-on: macos-15
+    permissions: {contents: read, actions: read}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: *sdk
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with: &signed
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Load signed module with the production verifier and synthetic settings
+        working-directory: sdk
+        env:
+          ZEN_ASSET: ${{ needs.plan.outputs.asset }}
+          ZEN_VERSION: ${{ needs.plan.outputs.version }}
+          DIGEST: ${{ needs.sign.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test "$(shasum -a 256 "$RUNNER_TEMP/$ZEN_ASSET" | cut -d' ' -f1)" = "$DIGEST"
+          ./build.sh
+          python3 -B ci/plugin.py smoke
+
+  attach:
+    needs: [plan, sign, verify]
+    runs-on: ubuntu-latest
+    permissions: {contents: write, actions: read}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: *sdk
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with: *signed
+      - name: Add a new asset to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZEN_ASSET: ${{ needs.plan.outputs.asset }}
+          ZEN_RELEASE: ${{ needs.plan.outputs.release }}
+          ZEN_SHA: ${{ needs.plan.outputs.sha }}
+          ZEN_DIGEST: ${{ needs.sign.outputs.digest }}
+        run: python3 -B sdk/ci/plugin.py publish
