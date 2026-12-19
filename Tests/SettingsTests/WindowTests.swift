@@ -58,7 +58,7 @@ final class WindowTests: XCTestCase {
         _ = try state.arrange(.bottom, window: b, screens: [screen], gap: 8, mode: .sizes)
         let beforePicker = b.rect
         b.rect = try XCTUnwrap(Tile.right.target(in: screen.work, current: b.rect, gap: 8))
-        state.recordHelper(b, original: beforePicker, result: b.rect)
+        state.recordPlacement(b, original: beforePicker, result: b.rect)
         XCTAssertNil(state.last(b)?.command)
         let result = b.rect
         _ = try state.arrange(.right, window: b, screens: [screen], gap: 8, mode: .sizes)
@@ -348,5 +348,203 @@ extension WindowTests {
             try follow.correct(pointer: { point }, whileActive: { true })
             XCTAssertEqual(a.writes, writes)
         }
+    }
+}
+
+extension WindowTests {
+    func testToggleReturnsToSplitAndExplicitRestoreStillGoesHome() throws {
+        let a = Fixture(), b = Fixture(), initial = a.rect
+        var state = Placements<Fixture>()
+        func run(_ action: Tile, _ window: Fixture, toggle: Bool = false) throws {
+            let issue = try state.arrange(action, window: window, screens: [screen], gap: 8,
+                                          mode: .sizes, toggleMaximize: toggle)
+            XCTAssertNil(issue)
+        }
+        try run(.left, a)
+        try run(.left, a)
+        let split = a.rect
+        try run(.right, b)
+        let neighbor = b.rect
+        try run(.maximize, a)
+        try run(.maximize, a)
+        XCTAssertEqual(a.rect, screen.work.insetBy(dx: 8, dy: 8))
+        try run(.maximize, a, toggle: true)
+        XCTAssertEqual(a.rect, split)
+        XCTAssertEqual(state.last(a)?.command?.tile, .left)
+        XCTAssertEqual(state.last(a)?.command?.split, .twoThirds)
+        XCTAssertEqual(b.rect, neighbor)
+        try run(.maximize, a, toggle: true)
+        try run(.restore, a)
+        XCTAssertEqual(a.rect, initial)
+        XCTAssertEqual(b.rect, neighbor)
+        try run(.restore, b)
+        XCTAssertEqual(b.rect, initial)
+    }
+
+    func testHelperPlacementAndManualMoveAreDifferentReturnPoints() throws {
+        let window = Fixture(), original = window.rect
+        var state = Placements<Fixture>()
+        window.rect = try XCTUnwrap(Tile.right.target(in: screen.work, current: window.rect, gap: 0))
+        let half = window.rect
+        state.recordPlacement(window, original: original, result: half)
+        func toggle() throws {
+            XCTAssertNil(try state.arrange(.maximize, window: window, screens: [screen], gap: 0,
+                                           mode: .adjacent, toggleMaximize: true))
+        }
+        try toggle()
+        try toggle()
+        XCTAssertEqual(window.rect, half)
+        XCTAssertNil(state.last(window)?.command)
+        XCTAssertNil(try state.arrange(.restore, window: window, screens: [screen], gap: 0, mode: .stay))
+        XCTAssertEqual(window.rect, original)
+        try toggle()
+        let manual = CGRect(x: 141, y: 123, width: 700, height: 450)
+        window.rect = manual
+        try toggle()
+        XCTAssertEqual(window.rect, screen.work)
+        try toggle()
+        XCTAssertEqual(window.rect, manual)
+        XCTAssertNil(state.last(window))
+    }
+
+    func testDragMaximizeRestoresPreDragSplitAfterLateNativeFill() throws {
+        let window = Fixture(), original = window.rect
+        var state = Placements<Fixture>()
+        XCTAssertNil(try state.arrange(.left, window: window, screens: [desktop], gap: 0, mode: .stay))
+        let half = window.rect
+        let prior = try XCTUnwrap(state.last(window))
+        let intent = DragIntent(original: half, start: CGPoint(x: 300, y: 45))
+        window.rect.origin.x += 60
+        try state.detach(window, intent: intent, whileActive: { true })
+        XCTAssertNil(state.last(window))
+        XCTAssertNil(try state.arrange(.maximize, window: window, screens: [desktop], destination: desktop,
+                                        original: half, prior: prior, gap: 0, mode: .stay, now: 10))
+        XCTAssertNil(try state.arrange(.maximize, window: window, screens: [desktop], gap: 0, mode: .stay,
+                                        now: 10.5, toggleMaximize: true))
+        XCTAssertEqual(window.rect, half)
+        window.rect = desktop.work
+        XCTAssertNil(try state.verifyRestore(retry: true) { true })
+        XCTAssertNil(try state.verifyRestore(retry: false) { true })
+        XCTAssertEqual(window.rect, half)
+        XCTAssertNil(try state.arrange(.restore, window: window, screens: [desktop], gap: 0, mode: .stay))
+        XCTAssertEqual(window.rect, original)
+    }
+
+    func testManualFillAfterNativeDropSettlesStartsANewSequence() throws {
+        let window = Fixture()
+        var state = Placements<Fixture>()
+        XCTAssertNil(try state.arrange(.maximize, window: window, screens: [desktop], destination: desktop,
+                                        gap: 8, mode: .stay, now: 10))
+        window.rect = desktop.work
+        XCTAssertNil(try state.arrange(.maximize, window: window, screens: [desktop], gap: 8, mode: .stay,
+                                        now: 15, toggleMaximize: true))
+        XCTAssertEqual(window.rect, desktop.work.insetBy(dx: 8, dy: 8))
+        XCTAssertNil(try state.arrange(.maximize, window: window, screens: [desktop], gap: 8, mode: .stay,
+                                        now: 16, toggleMaximize: true))
+        XCTAssertEqual(window.rect, desktop.work)
+    }
+
+    func testCancelledMaximizeWritesNothingAndKeepsHistory() throws {
+        let window = Fixture()
+        var state = Placements<Fixture>()
+        XCTAssertNil(try state.arrange(.topRight, window: window, screens: [screen], gap: 0, mode: .stay))
+        let split = window.rect
+        XCTAssertThrowsError(try state.arrange(.maximize, window: window, screens: [screen], gap: 0,
+                                                mode: .stay, whileActive: { false }))
+        XCTAssertEqual(window.writes, 1)
+        XCTAssertEqual(window.rect, split)
+        XCTAssertEqual(state.last(window)?.command?.tile, .topRight)
+    }
+}
+
+extension WindowTests {
+    private func group(_ a: Fixture, _ b: Fixture, gap: CGFloat = 8) -> [WindowMove<Fixture>] {
+        zip([a, b], Tile.leftAndRight.groupTargets(in: screen.work, gap: gap))
+            .map { WindowMove(window: $0, original: $0.rect, target: $1) }
+    }
+
+    func testPairThenAdjacentResizeThenRestoreEachOriginal() throws {
+        let a = Fixture(), b = Fixture()
+        b.rect.origin.x = 629
+        let originals = [a.rect, b.rect]
+        var state = Placements<Fixture>()
+        let pair = group(a, b)
+        try state.applyBatch(pair, check: { try $0.validate() }) { try $0.apply($1, current: $2) }
+        XCTAssertEqual(a.rect, pair[0].target)
+        XCTAssertEqual(b.rect, pair[1].target)
+        XCTAssertEqual(state.last(a)?.original, originals[0])
+        XCTAssertEqual(state.last(b)?.original, originals[1])
+        for action in [Tile.larger, .larger, .smaller] {
+            let original = a.rect
+            XCTAssertNil(try state.arrange(action, window: a, screens: [screen], gap: 8, mode: .stay))
+            let resize = try XCTUnwrap(AdjacentResize(original: original, result: a.rect, work: screen.work, gap: 8))
+            let next = try XCTUnwrap(resize.targets([b.rect])[0])
+            let move = WindowMove(window: b, original: b.rect, target: next)
+            try state.applyBatch([move], check: { try $0.validate() }) { try $0.apply($1, current: $2) }
+            XCTAssertEqual(b.rect.minX, a.rect.maxX + 8)
+        }
+        let right = b.rect
+        XCTAssertNil(try state.arrange(.restore, window: a, screens: [screen], gap: 8, mode: .stay))
+        XCTAssertEqual(a.rect, originals[0])
+        XCTAssertEqual(b.rect, right)
+        XCTAssertNil(try state.arrange(.restore, window: b, screens: [screen], gap: 8, mode: .stay))
+        XCTAssertEqual(b.rect, originals[1])
+    }
+
+    func testBatchPreflightRejectsMissingPermissionStaleOrFixedBeforeMovingAnything() {
+        for failure in [WindowIssue.permission, .fixed, .unavailable, .focus] {
+            let a = Fixture(), b = Fixture(), moves = group(a, b)
+            var state = Placements<Fixture>()
+            if failure == .focus { b.rect.origin.y += 1 } else { b.issue = failure }
+            XCTAssertThrowsError(try state.applyBatch(moves, check: { try $0.validate() }) {
+                try $0.apply($1, current: $2)
+            }) { XCTAssertEqual($0 as? WindowIssue, failure) }
+            XCTAssertEqual(a.writes + b.writes, 0)
+            XCTAssertNil(state.last(a))
+        }
+    }
+
+    func testBatchRestoresEarlierWritesOnMinimumSizeOrPartialWrite() throws {
+        for partial in [false, true] {
+            let a = Fixture(), b = Fixture()
+            var state = Placements<Fixture>()
+            XCTAssertNil(try state.arrange(.top, window: a, screens: [screen], gap: 8, mode: .stay))
+            let pair = group(a, b)
+            var fail = true
+            XCTAssertThrowsError(try state.applyBatch(pair, check: { try $0.validate() }) { window, target, current in
+                if window == b, fail {
+                    fail = false
+                    if partial {
+                        b.rect.size = target.size
+                        throw WindowIssue.unavailable
+                    }
+                    b.minimumWidth = 800
+                    defer { b.minimumWidth = 0 }
+                    return try b.apply(target, current: current)
+                }
+                return try window.apply(target, current: current)
+            }) { XCTAssertEqual($0 as? WindowIssue, partial ? .unavailable : .constrained) }
+            XCTAssertEqual(a.rect, pair[0].original)
+            XCTAssertEqual(b.rect, pair[1].original)
+            XCTAssertEqual(state.last(a)?.command?.tile, .top)
+            XCTAssertNil(state.last(b))
+        }
+    }
+
+    func testCancelledBatchNeverOverwritesSubsequentInput() {
+        let a = Fixture(), b = Fixture()
+        var state = Placements<Fixture>()
+        let pair = group(a, b)
+        var active = true
+        XCTAssertThrowsError(try state.applyBatch(pair, check: { _ in
+            if !active { throw WindowIssue.focus }
+        }) { window, target, current in
+            let final = try window.apply(target, current: current)
+            active = false
+            return final
+        })
+        XCTAssertEqual(a.writes, 1)
+        XCTAssertEqual(b.writes, 0)
+        XCTAssertEqual(state.last(a)?.original, pair[0].original)
     }
 }

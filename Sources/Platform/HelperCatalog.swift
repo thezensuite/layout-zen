@@ -15,7 +15,7 @@ struct HelperCandidate: Equatable {
 /// The identity used for all writes is the exact AX element selected by the user.
 /// WindowServer geometry is only used to filter Spaces, order windows and match previews.
 struct HelperCatalog {
-    struct Application {
+    struct Application: Sendable {
         let group: String
         let name: String
     }
@@ -58,9 +58,9 @@ struct HelperCatalog {
         return same.filter { $0.title?.isEmpty != false || $0.title == title }
     }
 
-    /// Only scan while a chooser is requested. Bound slow apps and stop on cancellation.
+    /// Run only for a chooser or an explicit arrangement. Bound slow apps and stop on cancellation.
     static func read(apps: [pid_t: Application], display: Display, screens: [Display],
-                     active: () -> Bool) -> [HelperCandidate] {
+                     onScreenOnly: Bool = false, active: () -> Bool) -> [HelperCandidate] {
         guard active(), ZenPermissions.live.isTrusted else { return [] }
         let surfaces = visible()
         let order = Dictionary(uniqueKeysWithValues: surfaces.enumerated().map { ($1.id, $0) })
@@ -72,6 +72,7 @@ struct HelperCatalog {
         var result: [(Int, HelperCandidate)] = []
         let limit = ProcessInfo.processInfo.systemUptime + 1.5
         for pid in owners {
+            if onScreenOnly && byOwner[pid] == nil { continue }
             let now = ProcessInfo.processInfo.systemUptime
             guard active(), now < limit, let info = apps[pid] else { break }
             let app = AXUIElementCreateApplication(pid)
@@ -85,6 +86,7 @@ struct HelperCatalog {
                       ZenAX.attribute(window, "AXFullScreen") as? Bool != true,
                       let frame = try? ref.frame(), Display.containing(frame, in: screens) == display else { continue }
                 let minimized = ZenAX.attribute(window, kAXMinimizedAttribute) as? Bool == true
+                if onScreenOnly && minimized { continue }
                 let title = ZenAX.attribute(window, kAXTitleAttribute) as? String
                 let hits = minimized ? [] : matches(byOwner[pid] ?? [], pid: pid, frame: frame, title: title)
                 guard minimized || !hits.isEmpty else { continue }
@@ -117,10 +119,14 @@ struct HelperPlan {
         let candidates: [HelperCandidate]
     }
 
-    func options(_ windows: [HelperCandidate], previous: [HelperCandidate]) -> Options? {
-        guard placed.allSatisfy({ ref, frame in
+    func containsPlacements(in windows: [HelperCandidate]) -> Bool {
+        placed.allSatisfy { ref, frame in
             windows.contains { $0.ref == ref && !$0.minimized && $0.frame.near(frame) }
-        }) else { return nil }
+        }
+    }
+
+    func options(_ windows: [HelperCandidate], previous: [HelperCandidate]) -> Options? {
+        guard containsPlacements(in: windows) else { return nil }
         var occupied = completed.union([layout.anchor])
         var covering = [CGRect]()
         var available = [HelperCandidate]()

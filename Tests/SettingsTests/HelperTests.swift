@@ -19,6 +19,61 @@ final class HelperTests: XCTestCase {
                                frame: frame ?? floating, minimized: minimized, previewID: nil)
     }
 
+    func testBatchPutsFocusedDocumentFirstAndUsesStackingOrderWithoutSubstitutions() throws {
+        let display = Display(bounds: bounds, work: bounds)
+        let first = candidate(1, group: "Editor"), second = candidate(2, group: "Editor")
+        let fixed = candidate(3), third = candidate(4), extra = candidate(5)
+        let windows = [candidate(6, minimized: true), fixed, second, first, second, third, extra]
+        let batch = WindowBatch(anchor: first.ref, display: display, candidates: windows)
+        let pair = try batch.layout(.leftAndRight, gap: 11) { $0 != fixed.ref }
+        XCTAssertEqual(pair.map(\.window), [first.ref, second.ref])
+        XCTAssertEqual(pair.map(\.target), Tile.leftAndRight.groupTargets(in: bounds, gap: 11))
+        let three = try batch.layout(.rightAndQuarters, gap: 0) { $0 != fixed.ref }
+        XCTAssertEqual(three.map(\.window), [first.ref, second.ref, third.ref])
+        XCTAssertThrowsError(try batch.layout(.sixthsTiles, gap: 0) { _ in true }) {
+            XCTAssertEqual($0 as? WindowIssue, .insufficient)
+        }
+        XCTAssertThrowsError(try batch.layout(.topAndBottom, gap: 0) { $0 != first.ref }) {
+            XCTAssertEqual($0 as? WindowIssue, .fixed)
+        }
+        let gone = WindowBatch(anchor: first.ref, display: display, candidates: [second, third])
+        XCTAssertThrowsError(try gone.layout(.leftAndRight, gap: 0) { _ in true }) {
+            XCTAssertEqual($0 as? WindowIssue, .focus)
+        }
+    }
+
+    func testOverlappingWindowsOfOneAppRequireVisiblePeers() throws {
+        let display = Display(bounds: bounds, work: bounds)
+        let a = candidate(1)
+        func sibling(_ number: Int32) -> HelperCandidate {
+            HelperCandidate(ref: candidate(number).ref, pid: a.pid, group: a.group, title: a.title,
+                            frame: a.frame, minimized: false, previewID: nil)
+        }
+        let b = sibling(2)
+        let batch = WindowBatch(anchor: a.ref, display: display, candidates: [a, b])
+        let visible = [1, 2].map { HelperCatalog.Surface(id: CGWindowID($0), pid: a.pid, frame: a.frame, title: nil) }
+        XCTAssertEqual(try batch.surfaceIDs(for: b.ref, visible: visible), [1, 2])
+        XCTAssertThrowsError(try batch.surfaceIDs(for: b.ref, visible: [visible[0]]))
+        let ambiguous = WindowBatch(anchor: a.ref, display: display, candidates: [a, b, sibling(3)])
+        XCTAssertThrowsError(try ambiguous.surfaceIDs(for: b.ref, visible: visible))
+    }
+
+    func testBatchResizeDefendsAgainstStackedAndMinimizedNeighbors() throws {
+        let display = Display(bounds: bounds, work: bounds)
+        let cells = Tile.leftAndQuarters.groupTargets(in: bounds, gap: 9)
+        let before = cells[0]
+        var after = before
+        after.size.width += 94
+        let anchor = candidate(1, frame: after)
+        let upper = candidate(2, frame: cells[1]), lower = candidate(3, frame: cells[2])
+        let windows = [anchor, candidate(4, frame: cells[2], minimized: true), upper, lower, candidate(5, frame: cells[1])]
+        let batch = WindowBatch(anchor: anchor.ref, display: display, candidates: windows)
+        let resize = try XCTUnwrap(AdjacentResize(original: before, result: after, work: bounds, gap: 9))
+        let moves = batch.adjacent(resize)
+        XCTAssertEqual(moves.map(\.window), [upper.ref, lower.ref])
+        XCTAssertTrue(moves.allSatisfy { $0.target.minX == after.maxX + 9 })
+    }
+
     @MainActor func testHelperIsOptInPerSourceAndRespectsStageManager() throws {
         let domain = "test." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
@@ -27,7 +82,7 @@ final class HelperTests: XCTestCase {
         XCTAssertFalse(model.layoutHelper)
         XCTAssertFalse(model.helperCommands)
         XCTAssertFalse(model.helperThumbnails)
-        for source: HelperSource in [.drag, .shortcut, .menu] {
+        for source: WindowSource in [.drag, .shortcut, .menu] {
             XCTAssertFalse(model.allowsHelper(source))
         }
         model.layoutHelper = true
@@ -81,6 +136,10 @@ final class HelperTests: XCTestCase {
         plan.completed.insert(1)
         plan.placed[c.ref] = layout.cells[1]
         let placed = candidate(3, frame: layout.cells[1])
+        XCTAssertTrue(plan.containsPlacements(in: [placed, a]))
+        XCTAssertFalse(plan.containsPlacements(in: [placed, candidate(1)]))
+        XCTAssertFalse(plan.containsPlacements(in: [placed, candidate(1, frame: frame, minimized: true)]))
+        XCTAssertEqual(plan.anchor, a.ref)
         let next = try XCTUnwrap(plan.options([placed, a, d], previous: available.candidates))
         XCTAssertEqual(next.slots, [2, 3])
         XCTAssertEqual(next.candidates, [d])
@@ -101,6 +160,23 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(HelperCatalog.matches(surfaces, pid: 25, frame: floating, title: "Two").map(\.id), [2])
         XCTAssertEqual(HelperCatalog.matches(surfaces, pid: 25, frame: floating, title: nil).count, 2)
         XCTAssertTrue(HelperCatalog.matches(surfaces, pid: 28, frame: floating, title: "One").isEmpty)
+    }
+
+    @MainActor func testMaximizeActionNeverSelectsTheHighlightedCandidate() {
+        let picker = HelperPicker()
+        var requests = 0
+        picker.maximize = { requests += 1 }
+        picker.choose = { _ in XCTFail("A maximize request must not place a candidate") }
+        picker.maximizeOriginal()
+        XCTAssertEqual(requests, 0)
+        let item = HelperPicker.Item(candidate: candidate(1), icon: nil, current: false)
+        picker.configure([item], size: bounds.size, offerPermission: false, keyboard: true)
+        XCTAssertEqual(picker.focused, item.id)
+        picker.maximizeOriginal()
+        XCTAssertEqual(requests, 1)
+        picker.busy = true
+        picker.maximizeOriginal()
+        XCTAssertEqual(requests, 1)
     }
 
     @MainActor func testKeyboardEntryNavigationActivationAndDismissal() {
@@ -212,6 +288,8 @@ final class HelperTests: XCTestCase {
         prepareTestApplication()
         let model = Model()
         model.layoutHelper = true
+        model.gap = 16
+        model.adjacent = [.dragging, .resizing, .cycling]
         let services = ZenServices(previewLogin: .off, trusted: true, updates: .unavailable)
         let settings = ProductSettings(model: model, services: services)
         let picker = HelperPicker()

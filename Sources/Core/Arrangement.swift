@@ -5,7 +5,7 @@ import Foundation
 public struct Arrangement {
     public let original: CGRect
     public let result: CGRect
-    /// Explicit helper placements restore normally but never start a shortcut cycle.
+    /// Group and helper placements restore normally but never start a shortcut cycle.
     public let command: LayoutCommand?
 
     public init(original: CGRect, result: CGRect, command: LayoutCommand?) {
@@ -19,6 +19,10 @@ public struct Arrangement {
     }
 
     public func restored(on screens: [Display], fallback: Display) -> CGRect {
+        Self.fitting(original, on: screens, fallback: fallback)
+    }
+
+    public static func fitting(_ original: CGRect, on screens: [Display], fallback: Display) -> CGRect {
         guard let screen = Display.containing(original, in: screens) else {
             return Tile.center.target(in: fallback.work, current: original, gap: 0) ?? fallback.work
         }

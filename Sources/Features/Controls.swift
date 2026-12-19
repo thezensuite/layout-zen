@@ -5,17 +5,60 @@ import ZenUI
 
 private struct Diagram: View {
     let tile: Tile
+    var highlighted = false
     var body: some View {
         Canvas { context, size in
             let box = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
             let rim = Path(roundedRect: box, cornerRadius: 4)
             context.stroke(rim, with: .color(.secondary.opacity(0.65)), lineWidth: 1.25)
             let content = box.insetBy(dx: 2, dy: 2)
-            if let r = tile.target(in: content, current: content.insetBy(dx: 6, dy: 4), gap: 0) {
-                context.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(.accentColor))
+            if Tile.multipleWindows.contains(tile) {
+                let scale: CGFloat = 4
+                let area = CGRect(x: 0, y: 0, width: content.width * scale, height: content.height * scale)
+                for (index, cell) in tile.groupTargets(in: area, gap: 0).enumerated() {
+                    let rect = CGRect(x: content.minX + cell.minX / scale, y: content.minY + cell.minY / scale,
+                                      width: cell.width / scale, height: cell.height / scale)
+                    let tint: Color = highlighted ? .accentColor : .primary
+                    context.fill(Path(roundedRect: rect.insetBy(dx: 0.6, dy: 0.6), cornerRadius: 1),
+                                 with: .color(tint.opacity(index == 0 ? 0.8 : 0.36)))
+                }
+            } else if let r = tile.target(in: content, current: content.insetBy(dx: 6, dy: 4), gap: 0) {
+                context.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(highlighted ? .accentColor : .primary.opacity(0.7)))
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+struct ShortcutGroup {
+    let title: String
+    let tiles: [Tile]
+
+    static let placements = [
+        ShortcutGroup(title: "Halves", tiles: [.left, .right, .top, .bottom]),
+        ShortcutGroup(title: "Corners", tiles: [.topLeft, .topRight, .bottomLeft, .bottomRight]),
+        ShortcutGroup(title: "Thirds", tiles: [.firstThird, .middleThird, .lastThird, .firstTwo, .middleTwo, .lastTwo])
+    ]
+    static let all = placements + [
+        ShortcutGroup(title: "Multiple windows", tiles: Tile.multipleWindows),
+        ShortcutGroup(title: "Size and position", tiles: [.maximize, .maximizeHeight, .larger, .smaller, .center, .restore]),
+        ShortcutGroup(title: "Displays", tiles: [.previous, .next])
+    ]
+}
+
+private extension Tile {
+    @ViewBuilder var icon: some View {
+        switch self {
+        case .smaller: Image(systemName: "minus")
+        case .larger: Image(systemName: "plus")
+        case .maximizeHeight: Image(systemName: "arrow.up.and.down")
+        case .maximize: Image(systemName: "arrow.up.left.and.arrow.down.right")
+        case .center: Image(systemName: "rectangle.center.inset.filled")
+        case .restore: Image(systemName: "arrow.uturn.backward")
+        case .previous: Image(systemName: "chevron.left")
+        case .next: Image(systemName: "chevron.right")
+        default: Diagram(tile: self).frame(width: 26, height: 18)
+        }
     }
 }
 
@@ -27,7 +70,7 @@ private struct TileButton: View {
     var body: some View {
         Button { perform(tile) } label: {
             VStack(spacing: 5) {
-                Diagram(tile: tile).frame(width: 37, height: 25)
+                Diagram(tile: tile, highlighted: hovered).frame(width: 37, height: 25)
                 Text(shortcut ?? "—").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity).frame(height: 59)
@@ -46,6 +89,7 @@ struct PrimaryPanel: View {
     @ObservedObject var services: ZenServices
     let perform: (Tile) -> Void
     let settings: () -> Void
+    @State private var hoveredGroup: Tile?
 
     var body: some View {
         VStack(spacing: 11) {
@@ -59,39 +103,72 @@ struct PrimaryPanel: View {
                 Button("Enable Accessibility…") { ZenAccessibility.openSettings() }
                     .buttonStyle(.borderedProminent)
             } else {
-                ForEach([[Tile.left, .right, .top, .bottom],
-                         [.topLeft, .topRight, .bottomLeft, .bottomRight],
-                         [.firstThird, .middleThird, .lastThird, .firstTwo, .middleTwo, .lastTwo]], id: \.self) { row in
+                ForEach(ShortcutGroup.placements, id: \.title) { group in
                     HStack(spacing: 6) {
-                        ForEach(row, id: \.self) { tile in
+                        ForEach(group.tiles, id: \.self) { tile in
                             TileButton(tile: tile, shortcut: model.conflicts.contains(tile) ? nil : model.keys[tile]?.label,
                                        perform: perform)
                         }
                     }
                 }
+                multipleWindows
                 HStack {
-                    action(.smaller, "minus")
-                    action(.larger, "plus")
-                    action(.maximizeHeight, "arrow.up.and.down")
+                    action(.smaller)
+                    action(.larger)
+                    action(.maximizeHeight)
                 }
                 HStack {
-                    action(.maximize, "arrow.up.left.and.arrow.down.right")
-                    action(.center, "rectangle.center.inset.filled")
-                    action(.restore, "arrow.uturn.backward")
+                    action(.maximize)
+                    action(.center)
+                    action(.restore)
                 }
                 Divider()
                 HStack {
-                    action(.previous, "chevron.left")
+                    action(.previous)
                     Spacer()
-                    action(.next, "chevron.right")
+                    action(.next)
                 }
                 if let message = model.message { ZenHint(message) }
             }
         }.padding(15).frame(width: 356).zenPanelStyle()
     }
 
-    private func action(_ tile: Tile, _ symbol: String) -> some View {
-        Button { perform(tile) } label: { Label(tile.title, systemImage: symbol) }
+    private var multipleWindows: some View {
+        VStack(spacing: 5) {
+            HStack {
+                Text("Multiple windows").fontWeight(.medium)
+                Spacer()
+                if let tile = hoveredGroup {
+                    Text(tile.title)
+                    if let key = model.keys[tile], !model.conflicts.contains(tile) {
+                        Text(key.label)
+                    }
+                }
+            }.font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                ForEach(Tile.multipleWindows, id: \.self) { tile in
+                    let active = hoveredGroup == tile
+                    Button { perform(tile) } label: {
+                        Diagram(tile: tile, highlighted: active)
+                            .frame(width: 31, height: 22)
+                            .frame(maxWidth: .infinity).frame(height: 34)
+                            .background(active ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.055),
+                                        in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tile.title).accessibilityIdentifier("tile." + tile.rawValue)
+                    .help(tile.title + " — arrange the frontmost windows on this display")
+                    .onHover { entered in
+                        if entered { hoveredGroup = tile } else if active { hoveredGroup = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    private func action(_ tile: Tile) -> some View {
+        Button { perform(tile) } label: { Label { Text(tile.title) } icon: { tile.icon } }
             .controlSize(.small).help(model.keys[tile]?.label ?? tile.title)
             .accessibilityIdentifier("tile." + tile.rawValue)
     }
@@ -102,12 +179,11 @@ struct ProductSettings: View {
     @ObservedObject var model: Model
     @ObservedObject var services: ZenServices
     var initial: ZenSection = .primary
-    @State private var offerHelperPreviews = false
 
     var body: some View {
         ZenSettings(tabs: ZenTabs("Layouts", "Shortcuts"), services: services, height: 526,
                     accessibilityHint: "Allow LayoutZen to move and resize the focused window.", initial: initial) { tab in
-            if tab == .primary { layouts } else { shortcuts }
+            if tab == .primary { LayoutSettings(model: model, services: services) } else { shortcuts }
         } footer: {
             if model.recording != nil {
                 if let warning = model.shortcutWarning {
@@ -129,111 +205,32 @@ struct ProductSettings: View {
         }
     }
 
-    private var layouts: some View {
-        Form {
-            Section("Window spacing") {
-                HStack(spacing: 17) {
-                    HStack(spacing: 2 + model.gap/5) {
-                        RoundedRectangle(cornerRadius: 3).fill(.tint)
-                        VStack(spacing: 2 + model.gap/5) {
-                            ForEach(0..<2, id: \.self) { _ in
-                                RoundedRectangle(cornerRadius: 3).fill(Color.accentColor.opacity(0.38))
-                            }
-                        }
-                    }.padding(3 + model.gap/5).frame(width: 94, height: 62)
-                        .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-                        .accessibilityHidden(true)
-                    VStack {
-                        HStack {
-                            Text("Gap")
-                            Spacer()
-                            Text(String(Int(model.gap)) + " pt").monospacedDigit().foregroundStyle(.secondary)
-                        }
-                        Slider(value: Binding(get: { model.gap }, set: { model.gap = $0.rounded() }), in: 0...32)
-                            .labelsHidden()
-                            .accessibilityLabel("Window gap")
-                    }
-                }.padding(.vertical, 5)
-            }
-            Section("Window controls") {
-                Toggle("Drag windows to snap", isOn: $model.drag)
-                if model.drag {
-                    ZenHint("Drag to edges or corners. Slide from an outer third to the middle for ⅔. Esc cancels. For duplicate previews, turn off macOS tiling in Desktop & Dock.")
-                }
-                Toggle(isOn: Binding(get: { model.layoutHelper }, set: { enabled in
-                    model.layoutHelper = enabled
-                    offerHelperPreviews = enabled && !model.helperThumbnails && !services.isPreview
-                })) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Layout Helper")
-                        Text(model.stageManager ? "Unavailable while Stage Manager is on."
-                             : "Choose windows to fill empty spaces after snapping.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("layoutHelper")
-                .disabled(model.stageManager && !model.layoutHelper)
-                .alert("Enable window thumbnails?", isPresented: $offerHelperPreviews) {
-                    Button("Enable Window Thumbnails…") { model.requestThumbnails?() }
-                    Button("Use Icons and Titles", role: .cancel) {}
-                } message: {
-                    Text("Thumbnails use Screen Recording access. Layout Helper works with icons and titles alone. Images stay in memory only while you choose a window.")
-                }
-                if model.layoutHelper && !model.stageManager {
-                    Toggle("Also show for shortcuts and menu commands", isOn: $model.helperCommands)
-                        .accessibilityIdentifier("helperCommands")
-                    Toggle("Window thumbnails", isOn: Binding(
-                        get: { model.helperThumbnails },
-                        set: { enabled in
-                            if enabled { model.requestThumbnails?() }
-                            else { model.helperThumbnails = false }
-                        }))
-                        .accessibilityIdentifier("helperThumbnails")
-                    ZenHint("Thumbnails need Screen Recording access. Icons and titles work without it.")
-                }
-                Picker("Repeated shortcuts", selection: $model.repeatMode) {
-                    ForEach(RepeatMode.allCases, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                ZenHint(model.repeatMode.hint)
-            }
-        }
-    }
-
     private var shortcuts: some View {
-        Form {
-            Section {
-                HStack {
-                    Text("Keyboard shortcuts")
-                    Spacer()
-                    Button("Reset All") { model.reset() }.controlSize(.small)
-                }
-            }
-            Section("Arrange the focused window") {
-                ForEach(Tile.allCases, id: \.self) { tile in
-                    HStack {
-                        Text(tile.title)
-                        Spacer()
-                        if model.conflicts.contains(tile) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                                .help("Unavailable. Choose another shortcut.")
+        let inset: CGFloat = 20
+        return VStack(spacing: 0) {
+            HStack {
+                ZenHint("Click a shortcut to change it.")
+                Button("Reset All") { model.reset() }.controlSize(.small)
+            }.padding(.horizontal, inset).padding(.vertical, 8)
+            ScrollView {
+                VStack(spacing: 16) {
+                    ForEach(ShortcutGroup.all, id: \.title) { group in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(group.title).font(.headline).accessibilityAddTraits(.isHeader)
+                            VStack(spacing: 0) {
+                                ForEach(group.tiles, id: \.self) { tile in
+                                    if tile != group.tiles.first { Divider().padding(.leading, 36) }
+                                    shortcutRow(tile)
+                                }
+                            }.settingsGroup()
                         }
-                        Button {
-                            model.recording = model.recording == tile ? nil : tile
-                        } label: {
-                            Text(model.recording == tile ? "Type keys…" : model.keys[tile]?.label ?? "Record")
-                                .frame(minWidth: 84)
-                        }.accessibilityLabel("Record " + tile.title)
-                            .accessibilityValue(model.recording == tile ? "Recording"
-                                                : model.keys[tile]?.accessibilityLabel ?? "Unassigned")
-                            .accessibilityHint(model.recording == tile
-                                ? model.shortcutWarning ?? "Press keys or Escape to cancel." : "")
-                        Button { model.assign(nil, to: tile) } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }.buttonStyle(.plain).disabled(model.keys[tile] == nil).accessibilityLabel("Clear " + tile.title)
                     }
                 }
+                // Keep the cards aligned with Reset All when macOS reserves a scrollbar gutter.
+                .frame(width: ZenMetrics.settingsWidth - 2 * inset)
+                .padding(.leading, inset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
             }
         }
         .onChange(of: model.shortcutWarning) { _, warning in
@@ -242,5 +239,32 @@ struct ProductSettings: View {
             }
         }
         .onDisappear { model.recording = nil }
+    }
+
+    private func shortcutRow(_ tile: Tile) -> some View {
+        HStack(spacing: 10) {
+            tile.icon.frame(width: 26).accessibilityHidden(true)
+            Text(tile.title)
+            Spacer()
+            if model.conflicts.contains(tile) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    .help("Unavailable. Choose another shortcut.")
+            }
+            Button {
+                model.recording = model.recording == tile ? nil : tile
+            } label: {
+                Text(model.recording == tile ? "Type keys…" : model.keys[tile]?.label ?? "Record")
+                    .font(.system(size: 13, weight: .medium)).frame(minWidth: 76)
+            }
+            .tint(model.recording == tile ? Color.accentColor : nil)
+            .accessibilityLabel("Record " + tile.title)
+            .accessibilityValue(model.recording == tile ? "Recording"
+                                : model.keys[tile]?.accessibilityLabel ?? "Unassigned")
+            .accessibilityHint(model.recording == tile
+                ? model.shortcutWarning ?? "Press keys or Escape to cancel." : "")
+            Button { model.assign(nil, to: tile) } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }.buttonStyle(.plain).disabled(model.keys[tile] == nil).accessibilityLabel("Clear " + tile.title)
+        }.frame(minHeight: 38)
     }
 }

@@ -6,6 +6,8 @@ public enum Tile: String, CaseIterable, Codable, Sendable {
     case left, right, top, bottom
     case topLeft, topRight, bottomLeft, bottomRight
     case firstThird, middleThird, lastThird, firstTwo, middleTwo, lastTwo
+    case leftAndRight, topAndBottom, leftAndQuarters, rightAndQuarters
+    case cornerTiles, thirdsTiles, fourthsTiles, sixthsTiles
     case maximize, maximizeHeight, larger, smaller, center, restore, previous, next
 
     public var title: String {
@@ -24,6 +26,14 @@ public enum Tile: String, CaseIterable, Codable, Sendable {
         case .firstTwo: "First two thirds"
         case .middleTwo: "Center two thirds"
         case .lastTwo: "Last two thirds"
+        case .leftAndRight: "Left & Right"
+        case .topAndBottom: "Top & Bottom"
+        case .leftAndQuarters: "Left & Quarters"
+        case .rightAndQuarters: "Right & Quarters"
+        case .cornerTiles: "Corner Tiles"
+        case .thirdsTiles: "Thirds Tiles"
+        case .fourthsTiles: "Fourths Tiles"
+        case .sixthsTiles: "Sixths Tiles"
         case .maximize: "Maximize"
         case .maximizeHeight: "Maximize height"
         case .larger: "Larger"
@@ -89,7 +99,9 @@ public enum Tile: String, CaseIterable, Codable, Sendable {
         case .center:
             let w = min(current.width, box.width), h = min(current.height, box.height)
             return CGRect(x: floor(box.midX-w/2), y: floor(box.midY-h/2), width: w, height: h)
-        case .previous, .next, .restore: return nil
+        case .leftAndRight, .topAndBottom, .leftAndQuarters, .rightAndQuarters,
+             .cornerTiles, .thirdsTiles, .fourthsTiles, .sixthsTiles,
+             .previous, .next, .restore: return nil
         }
     }
 
