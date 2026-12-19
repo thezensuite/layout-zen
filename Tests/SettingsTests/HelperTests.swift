@@ -27,7 +27,7 @@ final class HelperTests: XCTestCase {
         XCTAssertFalse(model.layoutHelper)
         XCTAssertFalse(model.helperCommands)
         XCTAssertFalse(model.helperThumbnails)
-        for source: HelperSource in [.drag, .shortcut, .menu] {
+        for source: WindowSource in [.drag, .shortcut, .menu] {
             XCTAssertFalse(model.allowsHelper(source))
         }
         model.layoutHelper = true
@@ -81,6 +81,10 @@ final class HelperTests: XCTestCase {
         plan.completed.insert(1)
         plan.placed[c.ref] = layout.cells[1]
         let placed = candidate(3, frame: layout.cells[1])
+        XCTAssertTrue(plan.containsPlacements(in: [placed, a]))
+        XCTAssertFalse(plan.containsPlacements(in: [placed, candidate(1)]))
+        XCTAssertFalse(plan.containsPlacements(in: [placed, candidate(1, frame: frame, minimized: true)]))
+        XCTAssertEqual(plan.anchor, a.ref)
         let next = try XCTUnwrap(plan.options([placed, a, d], previous: available.candidates))
         XCTAssertEqual(next.slots, [2, 3])
         XCTAssertEqual(next.candidates, [d])
@@ -101,6 +105,23 @@ final class HelperTests: XCTestCase {
         XCTAssertEqual(HelperCatalog.matches(surfaces, pid: 25, frame: floating, title: "Two").map(\.id), [2])
         XCTAssertEqual(HelperCatalog.matches(surfaces, pid: 25, frame: floating, title: nil).count, 2)
         XCTAssertTrue(HelperCatalog.matches(surfaces, pid: 28, frame: floating, title: "One").isEmpty)
+    }
+
+    @MainActor func testMaximizeActionNeverSelectsTheHighlightedCandidate() {
+        let picker = HelperPicker()
+        var requests = 0
+        picker.maximize = { requests += 1 }
+        picker.choose = { _ in XCTFail("A maximize request must not place a candidate") }
+        picker.maximizeOriginal()
+        XCTAssertEqual(requests, 0)
+        let item = HelperPicker.Item(candidate: candidate(1), icon: nil, current: false)
+        picker.configure([item], size: bounds.size, offerPermission: false, keyboard: true)
+        XCTAssertEqual(picker.focused, item.id)
+        picker.maximizeOriginal()
+        XCTAssertEqual(requests, 1)
+        picker.busy = true
+        picker.maximizeOriginal()
+        XCTAssertEqual(requests, 1)
     }
 
     @MainActor func testKeyboardEntryNavigationActivationAndDismissal() {

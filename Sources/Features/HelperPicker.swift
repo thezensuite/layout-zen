@@ -20,6 +20,7 @@ final class HelperPicker: ObservableObject {
     @Published var busy = false
     var choose: ((WindowRef) -> Void)?
     var dismiss: (() -> Void)?
+    var maximize: (() -> Void)?
     var enablePreviews: (() -> Void)?
     var visibleChanged: (([HelperCandidate]) -> Void)?
     private var viewport = CGRect.zero
@@ -63,6 +64,11 @@ final class HelperPicker: ObservableObject {
     }
 
     var usesKeyboard: Bool { keyboard }
+
+    func maximizeOriginal() {
+        guard !busy, !items.isEmpty else { return }
+        maximize?()
+    }
 
     func select(_ ref: WindowRef, mouse: Bool) {
         guard !busy, items.contains(where: { $0.id == ref }) else { return }
@@ -162,14 +168,24 @@ struct HelperPickerView: View {
             if let message = picker.message {
                 Text(message).font(.callout).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 18).padding(.trailing, 54).padding(.top, 12)
+                    .padding(.leading, 18).padding(.trailing, 88).padding(.top, 12)
             }
-            Button { picker.dismiss?() } label: {
-                Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
-                    .frame(width: 28, height: 28).background(.thinMaterial, in: Circle())
-            }.buttonStyle(.plain).accessibilityLabel("Dismiss Layout Helper")
-                .help("Dismiss (Escape)").padding(9)
-            if picker.busy { ProgressView().controlSize(.small).padding(15).padding(.trailing, 32) }
+            HStack(spacing: 6) {
+                if picker.busy { ProgressView().controlSize(.small) }
+                Button { picker.maximizeOriginal() } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 28, height: 28).background(.thinMaterial, in: Circle())
+                }
+                .disabled(picker.busy)
+                .accessibilityLabel("Maximize the first window")
+                .accessibilityIdentifier("helper.maximize")
+                .help("Maximize the first window and close Layout Helper")
+                Button { picker.dismiss?() } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: 28, height: 28).background(.thinMaterial, in: Circle())
+                }.accessibilityLabel("Dismiss Layout Helper").help("Dismiss (Escape)")
+            }
+            .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).padding(9)
         }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.primary.opacity(0.12)))

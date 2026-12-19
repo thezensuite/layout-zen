@@ -7,6 +7,7 @@ private struct SpacingPreview: View {
     @Environment(\.colorScheme) private var scheme
     let tiles: [Tile]
     let gap: Double
+    let adjusting: Bool
 
     var body: some View {
         Canvas { context, size in
@@ -17,7 +18,7 @@ private struct SpacingPreview: View {
             for (index, tile) in tiles.enumerated() {
                 guard let rect = tile.target(in: area, current: area, gap: gap) else { continue }
                 let focused = index == 0
-                let color = focused ? Color.accentColor : Color.secondary
+                let color: Color = focused ? (adjusting ? .accentColor : .primary.opacity(0.78)) : .secondary
                 let window = Path(roundedRect: rect.insetBy(dx: 2, dy: 2), cornerRadius: 4 * scale)
                 let surface = Color(nsColor: .textBackgroundColor)
                 context.fill(window, with: .color(surface.opacity(scheme == .dark ? 0.56 : 0.85)))
@@ -37,7 +38,7 @@ private struct SpacingPreview: View {
                 }
             }
         }
-        .frame(height: 62)
+        .frame(height: 54)
         .accessibilityHidden(true)
     }
 }
@@ -55,38 +56,50 @@ struct LayoutSettings: View {
     @ObservedObject var services: ZenServices
     @State private var offerHelperPreviews = false
     @State private var showSnapHelp = false
+    @State private var showTitleHelp = false
+    @State private var adjusting = false
+    @State private var needsTitleSetup = false
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 spacing
                 snapping
                 helper
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
+        }
+        .onAppear { checkTitleSetting() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            checkTitleSetting()
+        }
+        .onChange(of: model.doubleClickTitleBar) { _, _ in
+            checkTitleSetting()
+            showTitleHelp = needsTitleSetup
         }
     }
 
     private var spacing: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 6) {
             HStack {
                 Text("Window spacing").font(.headline)
                 Spacer()
                 Text("\(Int(model.gap)) pt").monospacedDigit()
-                Stepper("Window gap", value: $model.gap, in: 0...32, step: 1)
+                Stepper("Window gap", value: $model.gap, in: 0...32, step: 1, onEditingChanged: { adjusting = $0 })
                     .labelsHidden().accessibilityValue("\(Int(model.gap)) pt")
             }
             HStack(spacing: 14) {
-                SpacingPreview(tiles: [.left, .right], gap: model.gap)
-                SpacingPreview(tiles: [.middleThird, .firstThird, .lastThird], gap: model.gap)
-                SpacingPreview(tiles: [.bottomRight, .topLeft, .topRight, .bottomLeft], gap: model.gap)
+                SpacingPreview(tiles: [.left, .right], gap: model.gap, adjusting: adjusting)
+                SpacingPreview(tiles: [.middleThird, .firstThird, .lastThird], gap: model.gap, adjusting: adjusting)
+                SpacingPreview(tiles: [.bottomRight, .topLeft, .topRight, .bottomLeft], gap: model.gap, adjusting: adjusting)
             }
-            Slider(value: Binding(get: { model.gap }, set: { model.gap = $0.rounded() }), in: 0...32)
+            Slider(value: Binding(get: { model.gap }, set: { model.gap = $0.rounded() }),
+                   in: 0...32, onEditingChanged: { adjusting = $0 })
                 .accessibilityLabel("Window gap")
                 .accessibilityValue("\(Int(model.gap)) pt")
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
         .settingsGroup()
     }
 
@@ -109,7 +122,7 @@ struct LayoutSettings: View {
                 }
                 Spacer()
                 Toggle("Drag to snap", isOn: $model.drag).labelsHidden()
-            }.frame(minHeight: 42)
+            }.frame(minHeight: 34)
             Divider().padding(.leading, 26)
             HStack {
                 icon("repeat")
@@ -122,8 +135,42 @@ struct LayoutSettings: View {
                 }
                 .labelsHidden().fixedSize().help(model.repeatMode.hint)
                 .accessibilityHint(model.repeatMode.hint)
-            }.frame(minHeight: 42)
+            }.frame(minHeight: 34)
+            Divider().padding(.leading, 26)
+            HStack {
+                icon("arrow.up.left.and.arrow.down.right")
+                Text("Double-click title bar to maximize")
+                Button { showTitleHelp.toggle() } label: {
+                    Image(systemName: needsTitleSetup ? "exclamationmark.triangle" : "info.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Set up title bar double-click")
+                .popover(isPresented: $showTitleHelp) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Maximize and restore").font(.headline)
+                        Text("In System Settings → Desktop & Dock, set window title bar double-click to No Action (Do Nothing on older versions).")
+                        ZenHint("Double-click an empty part of the title bar to maximize. Double-click again to go back.")
+                    }.fixedSize(horizontal: false, vertical: true).frame(width: 260).padding()
+                }
+                Spacer()
+                Toggle("Double-click title bar to maximize", isOn: $model.doubleClickTitleBar)
+                    .labelsHidden().accessibilityIdentifier("doubleClickTitleBar")
+            }.frame(minHeight: 34)
+            Divider().padding(.leading, 26)
+            HStack {
+                icon("arrow.uturn.backward")
+                Text("Repeat Maximize shortcut to restore")
+                Spacer()
+                Toggle("Repeat Maximize shortcut to restore", isOn: $model.repeatMaximize)
+                    .labelsHidden().accessibilityIdentifier("repeatMaximize")
+                    .help("Press Maximize again to return to the previous size and position.")
+            }.frame(minHeight: 34)
         }.settingsGroup()
+    }
+
+    private func checkTitleSetting() {
+        needsTitleSetup = model.doubleClickTitleBar && !services.isPreview && !TitleBarClick.systemActionDisabled
     }
 
     private var helperHint: String {
@@ -145,7 +192,7 @@ struct LayoutSettings: View {
                     Spacer()
                 }
             }
-            .frame(minHeight: 56)
+            .frame(minHeight: 50)
             .accessibilityLabel("Layout Helper").accessibilityHint(helperHint)
             .accessibilityIdentifier("layoutHelper")
             .disabled(model.stageManager && !model.layoutHelper)
@@ -161,7 +208,7 @@ struct LayoutSettings: View {
                     Toggle(isOn: $model.helperCommands) {
                         Text("Also show for shortcuts and menu commands")
                             .frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(minHeight: 36)
+                    }.frame(minHeight: 32)
                     .accessibilityLabel("Also show for shortcuts and menu commands")
                     .accessibilityIdentifier("helperCommands")
                     Divider()
@@ -175,7 +222,7 @@ struct LayoutSettings: View {
                                 Text("Window thumbnails")
                                 ZenHint("Requires Screen Recording access.")
                             }
-                        }.frame(minHeight: 50)
+                        }.frame(minHeight: 44)
                     .accessibilityLabel("Window thumbnails").accessibilityHint("Requires Screen Recording access.")
                     .accessibilityIdentifier("helperThumbnails")
                 }.padding(.leading, 26)

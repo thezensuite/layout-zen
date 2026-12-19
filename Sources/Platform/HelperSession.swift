@@ -4,15 +4,15 @@ import ZenUI
 import ZenCompatibility
 import os
 
-enum HelperSource {
-    case drag, shortcut, menu
+enum WindowSource: Equatable, Sendable {
+    case drag, shortcut, menu, titleBar(CGPoint)
 }
 
 /// One snap owns one short-lived picker, including the input that cancels a
 /// pending scan. All AX reads and writes share the arrangement queue.
 @MainActor
 final class HelperSession {
-    private let source: HelperSource
+    private let source: WindowSource
     private let model: Model
     private let worker: DispatchQueue
     private let state: WindowState
@@ -29,7 +29,7 @@ final class HelperSession {
     private var scanning = false
     private var previews: Task<Void, Never>?
 
-    init(source: HelperSource, model: Model, worker: DispatchQueue, state: WindowState) {
+    init(source: WindowSource, model: Model, worker: DispatchQueue, state: WindowState) {
         self.source = source
         self.model = model
         self.worker = worker
@@ -79,6 +79,7 @@ final class HelperSession {
         }
         picker.choose = { [weak self] ref in self?.select(ref) }
         picker.dismiss = { [weak self] in self?.cancel() }
+        picker.maximize = { [weak self] in self?.maximizeAnchor() }
         picker.enablePreviews = { [weak self] in self?.model.requestThumbnails?() }
         picker.visibleChanged = { [weak self] items in self?.loadPreviews(items) }
     }
@@ -206,6 +207,41 @@ final class HelperSession {
         panel.level = .floating
         panel.setFrame(frame, display: false)
         return panel
+    }
+
+    /// Both the button and the Maximize shortcut target the first snapped window.
+    /// Never fall through to a different focused document while this panel is visible.
+    @discardableResult
+    func maximizeAnchor() -> Bool {
+        guard panel != nil else { return false }
+        guard valid, let plan, let expected = plan.placed[plan.anchor] else { cancel(); return true }
+        guard !picker.busy else { return true }
+        picker.busy = true
+        previews?.cancel()
+        let apps = HelperCatalog.applications(), screens = Display.connected, gap = model.gap
+        worker.async { [self, state, active] in
+            let live = { active.withLock { $0 } }
+            let windows = HelperCatalog.read(apps: apps, display: plan.layout.display, screens: screens, active: live)
+            guard live(), plan.containsPlacements(in: windows) else {
+                DispatchQueue.main.async { self.cancel() }
+                return
+            }
+            let anchor = plan.anchor
+            do {
+                try anchor.focusForHelper(minimized: false, active: live)
+                guard live(), try anchor.frame().near(expected) else { throw WindowIssue.focus }
+                let issue = try state.placements.arrange(.maximize, window: anchor, screens: screens,
+                                                         gap: gap, mode: .stay, whileActive: live)
+                DispatchQueue.main.async {
+                    guard live() else { return }
+                    self.model.message = issue?.rawValue
+                    self.cancel()
+                }
+            } catch {
+                DispatchQueue.main.async { self.retry() }
+            }
+        }
+        return true
     }
 
     private func select(_ ref: WindowRef) {

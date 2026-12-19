@@ -19,6 +19,10 @@ public struct Arrangement {
     }
 
     public func restored(on screens: [Display], fallback: Display) -> CGRect {
+        Self.fitting(original, on: screens, fallback: fallback)
+    }
+
+    public static func fitting(_ original: CGRect, on screens: [Display], fallback: Display) -> CGRect {
         guard let screen = Display.containing(original, in: screens) else {
             return Tile.center.target(in: fallback.work, current: original, gap: 0) ?? fallback.work
         }

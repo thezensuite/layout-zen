@@ -5,6 +5,7 @@ import ZenUI
 
 private struct Diagram: View {
     let tile: Tile
+    var highlighted = false
     var body: some View {
         Canvas { context, size in
             let box = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
@@ -12,7 +13,7 @@ private struct Diagram: View {
             context.stroke(rim, with: .color(.secondary.opacity(0.65)), lineWidth: 1.25)
             let content = box.insetBy(dx: 2, dy: 2)
             if let r = tile.target(in: content, current: content.insetBy(dx: 6, dy: 4), gap: 0) {
-                context.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(.accentColor))
+                context.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(highlighted ? .accentColor : .primary.opacity(0.7)))
             }
         }
         .accessibilityHidden(true)
@@ -58,7 +59,7 @@ private struct TileButton: View {
     var body: some View {
         Button { perform(tile) } label: {
             VStack(spacing: 5) {
-                Diagram(tile: tile).frame(width: 37, height: 25)
+                Diagram(tile: tile, highlighted: hovered).frame(width: 37, height: 25)
                 Text(shortcut ?? "—").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity).frame(height: 59)

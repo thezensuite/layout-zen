@@ -39,6 +39,13 @@ In **Layouts**, choose what happens when you repeat a command. Repeats use the m
 - **Cycle displays** repeats the layout on the next display. **Cycle corners and sizes** steps through corner positions and changes the size of halves. **Switch sides** alternates opposite halves on one screen.
 - **Keep the same layout** disables repeat sequences. Otherwise, D and G with ⌃⌥ step through the thirds in opposite directions and E and T alternate the outer two-thirds positions. In Cycle displays mode, changing displays takes precedence.
 
+### Maximize and go back
+
+Use **Maximize** (⌃⌥↩) to fill the work area with your configured spacing. Two independent options in **Settings → Layouts** start off.
+
+- **Repeat Maximize shortcut to restore** returns to the size and position just before Maximize. For example, snap left, maximize, then press ⌃⌥↩ again to get the left half back. **Restore** (⌃⌥⌫) still returns to the frame before the first snap.
+- **Double-click title bar to maximize** lets you double-click an empty part of a standard title bar to maximize, then double-click again to go back. This also works with drag snapping off. In **System Settings → Desktop & Dock**, set the title bar double-click action to **No Action** (**Do Nothing** on older versions). LayoutZen leaves this setting untouched and skips the gesture while macOS handles it. Some apps use custom title bars that LayoutZen cannot identify.
+
 ### Drag a window
 
 Drag a title bar until the pointer reaches a target. Release to accept the preview, move away to clear it or press Esc to cancel. Drag a placed window away to recover its previous size under the pointer.
@@ -63,6 +70,7 @@ Turn on **Settings → Layouts → Layout Helper** to choose a neighbor after a 
 
 - Snap a window to a half, corner, third or two-thirds region. The chooser appears in the first empty region on that display. It respects the actual window size, configured gap and existing visible tiles. Stage Manager suspends the helper.
 - Click a card or use arrows or Tab, then Return or Space. The first arrow or Tab reveals focus after a drag. A shortcut starts with the first card focused. A minimized window restores only when selected.
+- To fill the display with the first snapped window instead, click the diagonal arrows next to × or use the Maximize shortcut (⌃⌥↩ by default). The chooser closes. Any neighbors you already placed keep their frames.
 - Continue in reading order until all regions are filled or there are no more candidates. Press Esc, click × or click outside to stop. Windows already placed stay in position. Use **Restore** on each window separately.
 
 The chooser lists standard windows of visible apps on the same display, including minimized windows. Icons and titles work with Accessibility alone. When enabling the helper, choose **Use Icons and Titles** or **Enable Window Thumbnails…**. You can also enable thumbnails later in the picker or in Layouts. Only thumbnails need Screen Recording access. LayoutZen uses temporary, per-window images only while choosing. Nothing is saved to disk. Minimized, ambiguous or unavailable previews fall back to icons. See [NOTICE](NOTICE) for Rectangle attribution.

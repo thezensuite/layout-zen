@@ -43,7 +43,9 @@ struct WindowRef: ArrangedWindow, Hashable {
         return WindowRef(app: app, window: window)
     }
 
-    static func under(_ point: CGPoint) -> WindowRef? {
+    static func under(_ point: CGPoint) -> WindowRef? { hit(at: point)?.0 }
+
+    static func hit(at point: CGPoint) -> (WindowRef, AXUIElement)? {
         guard ZenPermissions.live.isTrusted else { return nil }
         let system = AXUIElementCreateSystemWide()
         ZenAX.setTimeout(0.12, on: system)
@@ -58,7 +60,7 @@ struct WindowRef: ArrangedWindow, Hashable {
         let app = AXUIElementCreateApplication(pid)
         ZenAX.setTimeout(0.15, on: app)
         ZenAX.setTimeout(0.15, on: window)
-        return WindowRef(app: app, window: window)
+        return (WindowRef(app: app, window: window), hit)
     }
 
     func validate() throws {
@@ -114,12 +116,20 @@ protocol ArrangedWindow: Equatable {
     func validate() throws
     func frame() throws -> CGRect
     func apply(_ target: CGRect, current: CGRect) throws -> CGRect
+    func apply(_ target: CGRect, current: CGRect, whileActive: () -> Bool) throws -> CGRect
+}
+
+extension ArrangedWindow {
+    func apply(_ target: CGRect, current: CGRect, whileActive: () -> Bool) throws -> CGRect {
+        guard whileActive() else { throw WindowIssue.focus }
+        return try apply(target, current: current)
+    }
 }
 
 /// Only the worker queue may access these AX references and placement histories.
 final class WindowState: @unchecked Sendable {
     var placements = Placements<WindowRef>()
-    var drag: (window: WindowRef, intent: DragIntent, baseline: CGRect)?
+    var drag: (window: WindowRef, intent: DragIntent, prior: Arrangement?)?
     var grip: RestoredGrip<WindowRef>?
     var moved = false
 
@@ -147,7 +157,7 @@ final class WindowEngine {
         helper = nil
     }
 
-    private func prepareHelper(_ source: HelperSource, tile: Tile?, model: Model) -> HelperSession? {
+    private func prepareHelper(_ source: WindowSource, tile: Tile?, model: Model) -> HelperSession? {
         cancelHelper()
         guard let tile, HelperLayout.supports(tile), model.allowsHelper(source) else { return nil }
         let session = HelperSession(source: source, model: model, worker: worker, state: state)
@@ -156,9 +166,10 @@ final class WindowEngine {
         return session
     }
 
-    func startDrag(_ point: CGPoint) {
+    func pointerDown(at point: CGPoint, trackDrag: Bool) {
         cancelHelper()
         interaction.withLock { $0 += 1 }
+        guard trackDrag else { return }
         followingGrip = false
         let active = OSAllocatedUnfairLock(initialState: true)
         activeDrag = active
@@ -168,8 +179,7 @@ final class WindowEngine {
             state.moved = false
             guard active.withLock({ $0 }), let w = WindowRef.under(point),
                   let frame = try? w.frame(), frame.contains(point) else { return }
-            let baseline = state.placements.last(w)?.baseline(before: frame) ?? frame
-            state.drag = (w, DragIntent(original: frame, start: point), baseline)
+            state.drag = (w, DragIntent(original: frame, start: point), state.placements.last(w))
         }
     }
 
@@ -226,7 +236,7 @@ final class WindowEngine {
             do {
                 if let tile = path.tile, let screen = path.screen {
                     let issue = try state.placements.arrange(tile, window: drag.window, screens: [screen],
-                        destination: screen, original: drag.baseline, gap: gap, mode: .stay)
+                        destination: screen, original: drag.intent.original, prior: drag.prior, gap: gap, mode: .stay)
                     let snap = state.placements.snap(drag.window)
                     DispatchQueue.main.async {
                         self.finishSnap(snap, issue: issue, token: token, requestedAt: requestedAt,
@@ -246,25 +256,35 @@ final class WindowEngine {
         }
     }
 
-    func perform(_ action: Tile, source: HelperSource, model: Model,
+    func perform(_ action: Tile, source: WindowSource, model: Model,
                  completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
         // Preserve fast repeated presses in order, but bound the backlog for unresponsive apps.
         guard pending < 8 else { return }
-        let gap = model.gap, mode = model.repeatMode
+        if action == .maximize, source == .shortcut, helper?.maximizeAnchor() == true { return }
+        let titlePoint: CGPoint? = if case .titleBar(let point) = source { point } else { nil }
+        let toggle = titlePoint != nil || (source == .shortcut && model.repeatMaximize)
+        let gap = model.gap, mode = titlePoint == nil ? model.repeatMode : .stay
         let requestedAt = ProcessInfo.processInfo.systemUptime
         let helper = prepareHelper(source, tile: action, model: model)
         pending += 1
         let token = interaction.withLock { $0 += 1; return $0 }
         let screens = Display.connected
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-        worker.async { [state, running] in
+        worker.async { [state, running, interaction] in
             guard running.withLock({ $0 }) else { return }
             let result: WindowIssue?
             var delay: TimeInterval?
             var snap: Snap?
             do {
                 let window = try WindowRef.focused(pid: pid)
-                result = try state.placements.arrange(action, window: window, screens: screens, gap: gap, mode: mode)
+                if let point = titlePoint {
+                    guard window.isTitleBar(at: point), interaction.withLock({ $0 == token }),
+                          ProcessInfo.processInfo.systemUptime - requestedAt < 0.5 else { throw WindowIssue.focus }
+                }
+                result = try state.placements.arrange(action, window: window, screens: screens, gap: gap,
+                                                      mode: mode, toggleMaximize: toggle, whileActive: {
+                    running.withLock { $0 } && (titlePoint == nil || interaction.withLock { $0 == token })
+                })
                 delay = state.placements.restoreDelay
                 snap = state.placements.snap(window)
             } catch { result = error as? WindowIssue ?? .unavailable }
@@ -409,8 +429,17 @@ struct Placements<Window: ArrangedWindow> {
         let screen: Display
         let maximized: CGRect
     }
-    private var history: [(window: Window, placement: Arrangement, drop: TopDrop?)] = []
-    private var restoring: (window: Window, target: CGRect, drop: TopDrop, delay: TimeInterval)?
+    private struct Entry {
+        let window: Window
+        var placement: Arrangement
+        var drop: TopDrop?
+        // One step back from Maximize, separate from the original pre-tiling frame.
+        var beforeMaximize: Arrangement?
+    }
+
+    private var history: [Entry] = []
+    private var restoring: (window: Window, target: CGRect, drop: TopDrop, delay: TimeInterval,
+                            resume: Arrangement?)?
     var restoreDelay: TimeInterval? { restoring?.delay }
 
     struct Snap {
@@ -454,16 +483,31 @@ struct Placements<Window: ArrangedWindow> {
     }
 
     mutating func arrange(_ action: Tile, window: Window, screens: [Display], destination: Display? = nil,
-                          original: CGRect? = nil, gap: CGFloat, mode: RepeatMode,
+                          original: CGRect? = nil, prior: Arrangement? = nil, gap: CGFloat, mode: RepeatMode,
                           now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-                          os: ZenOSVersion = .current) throws -> WindowIssue? {
+                          os: ZenOSVersion = .current, toggleMaximize: Bool = false,
+                          whileActive: () -> Bool = { true }) throws -> WindowIssue? {
         restoring = nil
         latestSnap = nil
         try window.validate()
         let frame = try window.frame()
         let entry = history.last { $0.window == window }
-        let previous = entry?.placement
+        let previous = prior ?? entry?.placement
         guard var screen = destination ?? Display.containing(frame, in: screens) else { throw WindowIssue.focus }
+        let recentDrop = entry?.drop.flatMap { now - $0.time < 1.5 && screens.contains($0.screen) ? $0 : nil }
+        if action == .maximize, toggleMaximize, destination == nil,
+           let entry, let resume = entry.beforeMaximize,
+           frame == entry.placement.result || (recentDrop?.screen == screen && frame.matches(screen.work)) {
+            let target = Arrangement.fitting(resume.result, on: screens, fallback: screen)
+            let result = try window.apply(target, current: frame, whileActive: whileActive)
+            if let drop = recentDrop {
+                restoring = (window, target, drop, max(0.2, drop.time + 1.1 - now), resume)
+                return nil
+            }
+            guard result.matches(target) else { return .constrained }
+            finishRestore(window, result: result, resume: resume)
+            return nil
+        }
         var command = LayoutCommand(action)
         if destination == nil, let previous, let last = previous.command, previous.result == frame {
             (command, screen) = last.repeated(action, mode: mode, on: screen, among: screens)
@@ -490,11 +534,11 @@ struct Placements<Window: ArrangedWindow> {
         if destination == nil, let check, case .adjust(let next) = check.step(frame: frame, attempt: 0) {
             first = next
         } else { first = target }
-        let final = first == frame ? frame : try window.apply(first, current: frame)
+        let final = first == frame ? frame : try window.apply(first, current: frame, whileActive: whileActive)
         // Native top-edge tiling can finish after AX has already reported a successful restore.
         // Keep the original intact until a later read confirms that the position held.
-        if action == .restore, let drop = entry?.drop, now - drop.time < 1.5, screens.contains(drop.screen) {
-            restoring = (window, target, drop, max(0.2, drop.time + 1.1 - now))
+        if action == .restore, let drop = recentDrop {
+            restoring = (window, target, drop, max(0.2, drop.time + 1.1 - now), nil)
             return nil
         }
         let exact = final.matches(target)
@@ -504,7 +548,17 @@ struct Placements<Window: ArrangedWindow> {
             let placement = Arrangement(original: action == .restore ? target : saved, result: final, command: command)
             let drop = action == .maximize && destination != nil
                 ? TopDrop(time: now, screen: screen, maximized: target) : nil
-            history.append((window, placement, drop))
+            var record = Entry(window: window, placement: placement, drop: drop)
+            if action == .maximize, exact {
+                if before.matches(target) {
+                    // An idempotent maximize must not overwrite the return point.
+                    if previous?.result == before { record.beforeMaximize = entry?.beforeMaximize }
+                } else {
+                    record.beforeMaximize = Arrangement(original: saved, result: before,
+                        command: previous?.result == before ? previous?.command : nil)
+                }
+            }
+            history.append(record)
             if HelperLayout.supports(command.tile) {
                 latestSnap = Snap(window: window, display: screen, saved: placement, check: check)
             }
@@ -516,7 +570,14 @@ struct Placements<Window: ArrangedWindow> {
         let before = last(window)?.baseline(before: original) ?? original
         history.removeAll { $0.window == window }
         if history.count >= 80 { history.removeFirst() }
-        history.append((window, Arrangement(original: before, result: result, command: nil), nil))
+        history.append(Entry(window: window, placement: Arrangement(original: before, result: result, command: nil)))
+    }
+
+    private mutating func finishRestore(_ window: Window, result: CGRect, resume: Arrangement?) {
+        history.removeAll { $0.window == window }
+        guard let resume, resume.command != nil || resume.original != resume.result else { return }
+        let restored = Arrangement(original: resume.original, result: result, command: resume.command)
+        history.append(Entry(window: window, placement: restored))
     }
 
     mutating func verifyRestore(retry: Bool, whileActive: () -> Bool) throws -> WindowIssue? {
@@ -529,11 +590,11 @@ struct Placements<Window: ArrangedWindow> {
             // Only undo a return to a known maximize frame. Respect manual moves and size constraints.
             if !frame.matches(check.target),
                frame.matches(check.drop.maximized) || frame.matches(check.drop.screen.work) {
-                _ = try check.window.apply(check.target, current: frame)
+                _ = try check.window.apply(check.target, current: frame, whileActive: whileActive)
             }
         } else {
             guard frame.matches(check.target) else { return .constrained }
-            history.removeAll { $0.window == check.window }
+            finishRestore(check.window, result: frame, resume: check.resume)
         }
         return nil
     }

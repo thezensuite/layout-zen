@@ -117,10 +117,14 @@ struct HelperPlan {
         let candidates: [HelperCandidate]
     }
 
-    func options(_ windows: [HelperCandidate], previous: [HelperCandidate]) -> Options? {
-        guard placed.allSatisfy({ ref, frame in
+    func containsPlacements(in windows: [HelperCandidate]) -> Bool {
+        placed.allSatisfy { ref, frame in
             windows.contains { $0.ref == ref && !$0.minimized && $0.frame.near(frame) }
-        }) else { return nil }
+        }
+    }
+
+    func options(_ windows: [HelperCandidate], previous: [HelperCandidate]) -> Options? {
+        guard containsPlacements(in: windows) else { return nil }
         var occupied = completed.union([layout.anchor])
         var covering = [CGRect]()
         var available = [HelperCandidate]()

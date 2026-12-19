@@ -73,7 +73,7 @@ final class EdgeMonitor {
             height = primary.frame.maxY
             pressed = true
             lastProbe = -.infinity
-            engine.startDrag(event.cgEvent?.location ?? pointer)
+            engine.pointerDown(at: event.cgEvent?.location ?? pointer, trackDrag: model.drag)
             return
         }
         guard pressed else { return }
@@ -82,13 +82,23 @@ final class EdgeMonitor {
         path.update(p, screens: screens)
         if event.type == .leftMouseUp {
             defer { cancel() }
-            guard observedDrag, screens == Display.connected else { return }
+            guard screens == Display.connected else { return }
+            if model.doubleClickTitleBar,
+               TitleBarClick.accepts(count: event.clickCount, flags: event.modifierFlags, dragged: observedDrag,
+                                     systemActionDisabled: TitleBarClick.systemActionDisabled) {
+                engine.perform(.maximize, source: .titleBar(p), model: model) { [weak self] issue in
+                    if issue != .focus { self?.model.message = issue?.rawValue }
+                }
+                return
+            }
+            guard model.drag, observedDrag else { return }
             engine.release(at: p, path: path, model: model) { [weak self] issue in
                 self?.model.message = issue?.rawValue
             }
             return
         }
         observedDrag = true
+        guard model.drag else { return }
         if escape == nil {
             escape = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 if e.keyCode == 53 { self?.cancel() }
