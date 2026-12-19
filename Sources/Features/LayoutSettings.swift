@@ -38,7 +38,7 @@ private struct SpacingPreview: View {
                 }
             }
         }
-        .frame(height: 54)
+        .frame(height: 48)
         .accessibilityHidden(true)
     }
 }
@@ -62,7 +62,7 @@ struct LayoutSettings: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 spacing
                 snapping
                 helper
@@ -99,8 +99,43 @@ struct LayoutSettings: View {
                 .accessibilityLabel("Window gap")
                 .accessibilityValue("\(Int(model.gap)) pt")
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .settingsGroup()
+    }
+
+    private var adjacentSummary: String {
+        switch model.adjacent {
+        case []: "Off"
+        case .dragging: "Dragging edges"
+        case .resizing: "Larger and Smaller"
+        case .cycling: "Cycling sizes"
+        case [.dragging, .resizing, .cycling]: "All three"
+        default: "Two actions"
+        }
+    }
+
+    private func option(_ flag: AdjacentOptions) -> Binding<Bool> {
+        Binding(get: { model.adjacent.contains(flag) }, set: { enabled in
+            if enabled { model.adjacent.insert(flag) } else { model.adjacent.remove(flag) }
+        })
+    }
+
+    private var adjacent: some View {
+        HStack {
+            icon("arrow.left.and.right.square")
+            Text("Resize adjacent windows")
+            Spacer()
+            Menu(adjacentSummary) {
+                Toggle("After dragging a window edge", isOn: option(.dragging))
+                Toggle("When using Larger or Smaller", isOn: option(.resizing))
+                Toggle("When cycling half or corner sizes", isOn: option(.cycling))
+            }
+            .fixedSize()
+            .accessibilityLabel("Resize adjacent windows")
+            .accessibilityValue(adjacentSummary)
+            .accessibilityIdentifier("adjacent")
+            .help("Keep neighboring windows aligned when you resize a window.")
+        }.frame(minHeight: 30)
     }
 
     private var snapping: some View {
@@ -122,7 +157,7 @@ struct LayoutSettings: View {
                 }
                 Spacer()
                 Toggle("Drag to snap", isOn: $model.drag).labelsHidden()
-            }.frame(minHeight: 34)
+            }.frame(minHeight: 30)
             Divider().padding(.leading, 26)
             HStack {
                 icon("repeat")
@@ -135,7 +170,9 @@ struct LayoutSettings: View {
                 }
                 .labelsHidden().fixedSize().help(model.repeatMode.hint)
                 .accessibilityHint(model.repeatMode.hint)
-            }.frame(minHeight: 34)
+            }.frame(minHeight: 30)
+            Divider().padding(.leading, 26)
+            adjacent
             Divider().padding(.leading, 26)
             HStack {
                 icon("arrow.up.left.and.arrow.down.right")
@@ -156,7 +193,7 @@ struct LayoutSettings: View {
                 Spacer()
                 Toggle("Double-click title bar to maximize", isOn: $model.doubleClickTitleBar)
                     .labelsHidden().accessibilityIdentifier("doubleClickTitleBar")
-            }.frame(minHeight: 34)
+            }.frame(minHeight: 30)
             Divider().padding(.leading, 26)
             HStack {
                 icon("arrow.uturn.backward")
@@ -165,7 +202,7 @@ struct LayoutSettings: View {
                 Toggle("Repeat Maximize shortcut to restore", isOn: $model.repeatMaximize)
                     .labelsHidden().accessibilityIdentifier("repeatMaximize")
                     .help("Press Maximize again to return to the previous size and position.")
-            }.frame(minHeight: 34)
+            }.frame(minHeight: 30)
         }.settingsGroup()
     }
 
@@ -192,7 +229,7 @@ struct LayoutSettings: View {
                     Spacer()
                 }
             }
-            .frame(minHeight: 50)
+            .frame(minHeight: 46)
             .accessibilityLabel("Layout Helper").accessibilityHint(helperHint)
             .accessibilityIdentifier("layoutHelper")
             .disabled(model.stageManager && !model.layoutHelper)
@@ -222,7 +259,7 @@ struct LayoutSettings: View {
                                 Text("Window thumbnails")
                                 ZenHint("Requires Screen Recording access.")
                             }
-                        }.frame(minHeight: 44)
+                        }.frame(minHeight: 42)
                     .accessibilityLabel("Window thumbnails").accessibilityHint("Requires Screen Recording access.")
                     .accessibilityIdentifier("helperThumbnails")
                 }.padding(.leading, 26)

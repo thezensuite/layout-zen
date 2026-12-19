@@ -76,13 +76,14 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
     }
 
     private func configure() {
+        engine.batches.invalidate()
         engine.cancelHelper()
         edges.stop()
         shortcuts.stop()
         configuredTrust = !context.services.isPreview && ZenPermissions.live.isTrusted
         guard enabled, configuredTrust, model.recording == nil else { return }
         shortcuts.register(model: model) { [weak self] tile in self?.run(tile, source: .shortcut) }
-        if model.drag || model.doubleClickTitleBar { edges.start() }
+        if model.drag || model.doubleClickTitleBar || model.adjacent.contains(.dragging) { edges.start() }
     }
 
     private func run(_ tile: Tile, source: WindowSource = .menu) {

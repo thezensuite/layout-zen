@@ -21,6 +21,7 @@ enum WindowIssue: String, Error {
     case constrained = "This app limits its window size."
     case missing = "No saved position for this window."
     case single = "Connect another display first."
+    case insufficient = "Open more resizable windows on this display."
 }
 
 /// All Accessibility calls run on a single background queue. Never wait on another app from the UI thread.
@@ -68,6 +69,10 @@ struct WindowRef: ArrangedWindow, Hashable {
         guard ZenAX.attribute(app, kAXFrontmostAttribute) as? Bool == true,
               let live = ZenAX.element(app, kAXFocusedWindowAttribute),
               CFEqual(live, window) else { throw WindowIssue.focus }
+        try validateStandard()
+    }
+
+    func validateStandard() throws {
         guard ZenAX.attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
               ZenAX.attribute(window, "AXFullScreen") as? Bool != true,
               ZenAX.attribute(window, kAXMinimizedAttribute) as? Bool != true else { throw WindowIssue.fixed }
@@ -84,19 +89,26 @@ struct WindowRef: ArrangedWindow, Hashable {
     }
 
     func apply(_ target: CGRect, current: CGRect, whileActive: () -> Bool) throws -> CGRect {
-        let move = kAXPositionAttribute as CFString, resize = kAXSizeAttribute as CFString
-        func supports(_ key: CFString) -> Bool {
-            var value: DarwinBoolean = false
-            return AXUIElementIsAttributeSettable(window, key, &value) == .success && value.boolValue
+        try writeFrame(target, current: current) {
+            try validate()
+            guard whileActive() else { throw WindowIssue.focus }
         }
+    }
+
+    func supports(_ key: CFString) -> Bool {
+        var value: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(window, key, &value) == .success && value.boolValue
+    }
+
+    func writeFrame(_ target: CGRect, current: CGRect, check: () throws -> Void) throws -> CGRect {
+        let move = kAXPositionAttribute as CFString, resize = kAXSizeAttribute as CFString
         var point = target.origin, size = target.size
         let changingSize = current.size != size
         guard supports(move), !changingSize || supports(resize),
               let pos = AXValueCreate(.cgPoint, &point), let extent = AXValueCreate(.cgSize, &size)
         else { throw WindowIssue.fixed }
         func write(_ key: CFString, _ value: AXValue) throws {
-            try validate()
-            guard whileActive() else { throw WindowIssue.focus }
+            try check()
             guard AXUIElementSetAttributeValue(window, key, value) == .success else { throw WindowIssue.unavailable }
         }
         // Shrink before moving to avoid clipping on the destination screen.
@@ -130,6 +142,7 @@ extension ArrangedWindow {
 final class WindowState: @unchecked Sendable {
     var placements = Placements<WindowRef>()
     var drag: (window: WindowRef, intent: DragIntent, prior: Arrangement?)?
+    var borders: [(window: WindowRef, intent: DragIntent)] = []
     var grip: RestoredGrip<WindowRef>?
     var moved = false
 
@@ -142,6 +155,7 @@ final class WindowState: @unchecked Sendable {
 
 @MainActor
 final class WindowEngine {
+    let batches = BatchEnvironment()
     private var helper: HelperSession?
     private let state = WindowState()
     private let worker = DispatchQueue(label: "Window arrangement", qos: .userInitiated)
@@ -166,20 +180,33 @@ final class WindowEngine {
         return session
     }
 
-    func pointerDown(at point: CGPoint, trackDrag: Bool) {
+    func pointerDown(at point: CGPoint, trackDrag: Bool, trackResize: Bool) {
         cancelHelper()
+        batches.invalidate()
         interaction.withLock { $0 += 1 }
-        guard trackDrag else { return }
+        guard trackDrag || trackResize else { return }
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         followingGrip = false
         let active = OSAllocatedUnfairLock(initialState: true)
         activeDrag = active
         worker.async { [state] in
             state.drag = nil
+            state.borders.removeAll()
             state.grip = nil
             state.moved = false
-            guard active.withLock({ $0 }), let w = WindowRef.under(point),
-                  let frame = try? w.frame(), frame.contains(point) else { return }
-            state.drag = (w, DragIntent(original: frame, start: point), state.placements.last(w))
+            guard active.withLock({ $0 }) else { return }
+            // macOS accepts grabs just outside the frame. The hit test there may
+            // identify the neighboring window instead of the focused resize handle.
+            if trackResize, let focused = try? WindowRef.focused(pid: pid), let frame = try? focused.frame(),
+               AdjacentResize.onBorder(point, of: frame) {
+                state.borders.append((focused, DragIntent(original: frame, start: point)))
+            }
+            guard active.withLock({ $0 }), let w = WindowRef.under(point), let frame = try? w.frame() else { return }
+            let intent = DragIntent(original: frame, start: point)
+            if trackResize, state.borders.first?.window != w, AdjacentResize.onBorder(point, of: frame) {
+                state.borders.append((w, intent))
+            }
+            if trackDrag, frame.contains(point) { state.drag = (w, intent, state.placements.last(w)) }
         }
     }
 
@@ -219,7 +246,12 @@ final class WindowEngine {
         activeDrag?.withLock { $0 = false }
         activeDrag = nil
         followingGrip = false
-        worker.async { [state] in state.drag = nil; state.grip = nil; state.moved = false }
+        worker.async { [state] in
+            state.drag = nil
+            state.borders.removeAll()
+            state.grip = nil
+            state.moved = false
+        }
     }
 
     func release(at point: CGPoint, path: SnapPath, model: Model,
@@ -228,9 +260,28 @@ final class WindowEngine {
         let gap = model.gap
         let requestedAt = ProcessInfo.processInfo.systemUptime
         let helper = prepareHelper(.drag, tile: path.tile, model: model)
-        worker.async { [state, running, interaction] in
-            guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else {
+        let resize = model.adjacent.contains(.dragging) ? batches.request(screens: Display.connected) : nil
+        worker.async { [state, running, interaction, worker] in
+            guard running.withLock({ $0 }) else { return }
+            guard let drag = state.drag, state.confirm(point) else {
                 DispatchQueue.main.async { helper?.cancel() }
+                if let resize, !state.borders.isEmpty {
+                    // Let the app commit its final size before reading it once on mouse-up.
+                    worker.asyncAfter(deadline: .now() + 0.035) { [borders = state.borders] in
+                        guard resize.active(), interaction.withLock({ $0 == token }),
+                              let (window, intent) = borders.first(where: { (try? $0.window.validate()) != nil })
+                        else { return }
+                        do {
+                            try resize.adjust(anchor: window, original: intent.original, result: window.frame(),
+                                              gap: gap, drag: (intent.start, point), state: state)
+                        } catch {
+                            let issue = error as? WindowIssue ?? .unavailable
+                            DispatchQueue.main.async {
+                                if issue != .focus, interaction.withLock({ $0 == token }) { completion(issue) }
+                            }
+                        }
+                    }
+                }
                 return
             }
             do {
@@ -269,6 +320,12 @@ final class WindowEngine {
         pending += 1
         let token = interaction.withLock { $0 += 1; return $0 }
         let screens = Display.connected
+        let group = Tile.multipleWindows.contains(action)
+        let adjacent = model.adjacent
+        let sizeAction = action == .larger || action == .smaller
+        let mayAdjust = sizeAction ? adjacent.contains(.resizing) :
+            (adjacent.contains(.cycling) && HelperLayout.supports(action))
+        let request = group || mayAdjust ? batches.request(screens: screens) : nil
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         worker.async { [state, running, interaction] in
             guard running.withLock({ $0 }) else { return }
@@ -281,12 +338,26 @@ final class WindowEngine {
                     guard window.isTitleBar(at: point), interaction.withLock({ $0 == token }),
                           ProcessInfo.processInfo.systemUptime - requestedAt < 0.5 else { throw WindowIssue.focus }
                 }
-                result = try state.placements.arrange(action, window: window, screens: screens, gap: gap,
-                                                      mode: mode, toggleMaximize: toggle, whileActive: {
-                    running.withLock { $0 } && (titlePoint == nil || interaction.withLock { $0 == token })
-                })
-                delay = state.placements.restoreDelay
-                snap = state.placements.snap(window)
+                if group, let request {
+                    try request.layout(action, anchor: window, gap: gap, state: state)
+                    result = nil
+                } else {
+                    let before = mayAdjust ? try window.frame() : nil
+                    let previous = state.placements.last(window)
+                    let issue = try state.placements.arrange(action, window: window, screens: screens, gap: gap,
+                                                            mode: mode, toggleMaximize: toggle, whileActive: {
+                        running.withLock { $0 } && (titlePoint == nil || interaction.withLock { $0 == token })
+                    })
+                    if issue == nil, let request, let before,
+                       adjacent.follows(action, previous: previous, current: before),
+                       let placed = state.placements.last(window),
+                       sizeAction || previous?.command?.split != placed.command?.split {
+                        try request.adjust(anchor: window, original: before, result: placed.result, gap: gap, state: state)
+                    }
+                    result = issue
+                    delay = state.placements.restoreDelay
+                    snap = state.placements.snap(window)
+                }
             } catch { result = error as? WindowIssue ?? .unavailable }
             DispatchQueue.main.async { [delay, snap] in
                 self.pending -= 1
@@ -384,6 +455,7 @@ final class WindowEngine {
 
     func stop() async {
         cancelHelper()
+        batches.stop()
         interaction.withLock { $0 += 1 }
         running.withLock { $0 = false }
         clearDrag()
@@ -566,7 +638,7 @@ struct Placements<Window: ArrangedWindow> {
         return exact ? nil : .constrained
     }
 
-    mutating func recordHelper(_ window: Window, original: CGRect, result: CGRect) {
+    mutating func recordPlacement(_ window: Window, original: CGRect, result: CGRect) {
         let before = last(window)?.baseline(before: original) ?? original
         history.removeAll { $0.window == window }
         if history.count >= 80 { history.removeFirst() }

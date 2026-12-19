@@ -9,7 +9,7 @@
 
 Open LayoutZen and choose **Enable Accessibility…** in its menu bar panel. Allow this copy of the app in System Settings → Privacy & Security → Accessibility. You can still configure shortcuts and spacing without permission. Only optional window thumbnails use Screen Recording access.
 
-Click the menu bar icon for a visual layout picker. Escape closes the panel. Press ⌘, in the panel or right-click the icon for Settings. Actions apply to the focused standard window. A fixed-size app, a full-screen window or an app with a minimum width can limit the result.
+Click the menu bar icon for a visual layout picker. Escape closes the panel. Press ⌘, in the panel or right-click the icon for Settings. Single-window actions apply to the focused standard window. A fixed-size app, a full-screen window or an app with a minimum width can limit the result.
 
 ### Default shortcuts
 
@@ -29,6 +29,34 @@ The 22 defaults follow the [Recommended shortcuts in Rectangle 2.0.6](https://gi
 | Previous or next display | Command + ←, → |
 
 In **Shortcuts**, find the layout by its menu bar diagram or name. Click its shortcut and record a key with Control, Option or Command. Add Shift if desired. Click × to clear a shortcut. A warning means macOS refused a registration. Letter labels follow physical US keyboard positions. When upgrading from the earlier preview, custom and cleared bindings take priority. If a custom key occupies a new default, the new action stays unassigned. Reset All restores the table above.
+
+### Multiple windows
+
+Open the menu bar panel and choose a diagram under **Multiple windows**. The darker cell in light mode or brighter cell in dark mode marks the focused window. Hover over a diagram for its name. To run a layout with one keystroke, assign it under **Settings → Shortcuts → Multiple windows**. All eight start unassigned and the existing 22 shortcuts stay intact.
+
+| Command | Windows | Placement |
+| --- | --- | --- |
+| Left & Right, Top & Bottom | 2 | Focused window on the left or top, next window opposite |
+| Left & Quarters, Right & Quarters | 3 | Focused window in the named half, next two stacked on the other side |
+| Corner Tiles | 4 | Two rows of two |
+| Thirds Tiles, Fourths Tiles | 3 or 4 | Equal columns, or rows on portrait displays |
+| Sixths Tiles | 6 | Three columns and two rows, reversed on portrait displays |
+
+LayoutZen fills the remaining cells in reading order, taking windows from front to back on the focused display in the current Space. Two documents from the same app can participate. Hidden apps, minimized windows, full-screen windows and fixed-size neighbors are skipped. The command keeps focus on the original window and bypasses Layout Helper. Use **Restore** on each window separately.
+
+The command checks for enough eligible windows before moving any. If an app refuses a size, LayoutZen tries to undo the changes while the selection is still valid. A focus, Space or display change interrupts the operation. The app never substitutes another window for a closed document. Some indistinguishable windows cannot be arranged safely.
+
+### Resize adjacent windows
+
+In **Settings → Layouts → Resize adjacent windows**, turn on any combination of the following actions. They start off.
+
+- **After dragging a window edge** updates neighbors when you release the mouse. For example, drag the left window of a 50/50 pair to 60% and the right window takes the other 40%. This works with **Drag to snap** off.
+- **When using Larger or Smaller** adjusts the other windows after each size step (⌃⌥= or ⌃⌥− by default).
+- **When cycling half or corner sizes** moves the shared edge when a repeated command changes a half or corner width. Choose **Cycle sizes** under **Repeated shortcuts** to try it.
+
+The windows must touch or be separated by the configured spacing. LayoutZen checks the original shared edges on this display, keeps the gap and leaves the far edges in place. A half next to two quarters can resize both neighbors together. Moving the whole window or changing the focused app does not link the windows into a permanent group.
+
+These actions follow the [Rectangle Pro keyboard commands](https://rectangleapp.com/pro/docs/keyboard-shortcuts/) and [adjacent adjustment options](https://rectangleapp.com/pro/docs/behavior/#adjacent-adjustments). Window selection, ordering and unassigned keys above describe LayoutZen.
 
 ### Repeat a shortcut
 

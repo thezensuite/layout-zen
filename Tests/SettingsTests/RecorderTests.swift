@@ -54,6 +54,54 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(ShortcutGroup.all.flatMap(\.tiles), Tile.allCases)
     }
 
+    @MainActor func testGroupShortcutsRemainOptionalAndAdjacentSettingsPersistIndependently() throws {
+        let domain = "test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let model = Model(defaults: defaults)
+        XCTAssertTrue(model.adjacent.isEmpty)
+        XCTAssertTrue(Tile.multipleWindows.allSatisfy { model.keys[$0] == nil })
+        let key = BindingKey(code: 18, modifiers: BindingKey.standard)
+        model.assign(key, to: .leftAndRight)
+        model.assign(key, to: .thirdsTiles)
+        XCTAssertNil(model.keys[.thirdsTiles])
+        model.drag = false
+        model.adjacent = [.dragging, .cycling]
+        let restored = Model(defaults: defaults)
+        XCTAssertEqual(restored.adjacent, [.dragging, .cycling])
+        XCTAssertFalse(restored.drag)
+        XCTAssertFalse(restored.layoutHelper)
+        XCTAssertEqual(restored.keys[.leftAndRight], key)
+        restored.reset()
+        XCTAssertEqual(restored.keys, BindingKey.defaults)
+        XCTAssertEqual(restored.adjacent, [.dragging, .cycling])
+    }
+
+    @MainActor func testMultipleWindowButtonsDispatchExactlyOneCommand() throws {
+        prepareTestApplication()
+        let services = ZenServices(previewLogin: .off, trusted: true, updates: .unavailable)
+        var actions = [Tile]()
+        let host = NSHostingView(rootView: PrimaryPanel(model: Model(), services: services,
+                                                        perform: { actions.append($0) }, settings: {}))
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.setContentSize(host.fittingSize)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func nodes(_ element: AnyObject, depth: Int = 0) -> [AnyObject] {
+            guard depth < 20 else { return [] }
+            let children: [Any] = element.accessibilityChildren?() ?? []
+            return [element] + children.flatMap { nodes($0 as AnyObject, depth: depth + 1) }
+        }
+        let elements = nodes(host)
+        for tile in Tile.multipleWindows {
+            let button = try XCTUnwrap(elements.first { $0.accessibilityIdentifier?() == "tile." + tile.rawValue })
+            XCTAssertEqual(button.accessibilityPerformPress?(), true)
+        }
+        XCTAssertEqual(actions, Tile.multipleWindows)
+    }
+
     @MainActor func testLayoutOptionsFitAndRespectThumbnailConsent() throws {
         prepareTestApplication()
         let ui = SettingsFixture(.primary)

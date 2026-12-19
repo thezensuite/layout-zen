@@ -58,7 +58,7 @@ final class WindowTests: XCTestCase {
         _ = try state.arrange(.bottom, window: b, screens: [screen], gap: 8, mode: .sizes)
         let beforePicker = b.rect
         b.rect = try XCTUnwrap(Tile.right.target(in: screen.work, current: b.rect, gap: 8))
-        state.recordHelper(b, original: beforePicker, result: b.rect)
+        state.recordPlacement(b, original: beforePicker, result: b.rect)
         XCTAssertNil(state.last(b)?.command)
         let result = b.rect
         _ = try state.arrange(.right, window: b, screens: [screen], gap: 8, mode: .sizes)
@@ -386,7 +386,7 @@ extension WindowTests {
         var state = Placements<Fixture>()
         window.rect = try XCTUnwrap(Tile.right.target(in: screen.work, current: window.rect, gap: 0))
         let half = window.rect
-        state.recordHelper(window, original: original, result: half)
+        state.recordPlacement(window, original: original, result: half)
         func toggle() throws {
             XCTAssertNil(try state.arrange(.maximize, window: window, screens: [screen], gap: 0,
                                            mode: .adjacent, toggleMaximize: true))
@@ -454,5 +454,97 @@ extension WindowTests {
         XCTAssertEqual(window.writes, 1)
         XCTAssertEqual(window.rect, split)
         XCTAssertEqual(state.last(window)?.command?.tile, .topRight)
+    }
+}
+
+extension WindowTests {
+    private func group(_ a: Fixture, _ b: Fixture, gap: CGFloat = 8) -> [WindowMove<Fixture>] {
+        zip([a, b], Tile.leftAndRight.groupTargets(in: screen.work, gap: gap))
+            .map { WindowMove(window: $0, original: $0.rect, target: $1) }
+    }
+
+    func testPairThenAdjacentResizeThenRestoreEachOriginal() throws {
+        let a = Fixture(), b = Fixture()
+        b.rect.origin.x = 629
+        let originals = [a.rect, b.rect]
+        var state = Placements<Fixture>()
+        let pair = group(a, b)
+        try state.applyBatch(pair, check: { try $0.validate() }) { try $0.apply($1, current: $2) }
+        XCTAssertEqual(a.rect, pair[0].target)
+        XCTAssertEqual(b.rect, pair[1].target)
+        XCTAssertEqual(state.last(a)?.original, originals[0])
+        XCTAssertEqual(state.last(b)?.original, originals[1])
+        for action in [Tile.larger, .larger, .smaller] {
+            let original = a.rect
+            XCTAssertNil(try state.arrange(action, window: a, screens: [screen], gap: 8, mode: .stay))
+            let resize = try XCTUnwrap(AdjacentResize(original: original, result: a.rect, work: screen.work, gap: 8))
+            let next = try XCTUnwrap(resize.targets([b.rect])[0])
+            let move = WindowMove(window: b, original: b.rect, target: next)
+            try state.applyBatch([move], check: { try $0.validate() }) { try $0.apply($1, current: $2) }
+            XCTAssertEqual(b.rect.minX, a.rect.maxX + 8)
+        }
+        let right = b.rect
+        XCTAssertNil(try state.arrange(.restore, window: a, screens: [screen], gap: 8, mode: .stay))
+        XCTAssertEqual(a.rect, originals[0])
+        XCTAssertEqual(b.rect, right)
+        XCTAssertNil(try state.arrange(.restore, window: b, screens: [screen], gap: 8, mode: .stay))
+        XCTAssertEqual(b.rect, originals[1])
+    }
+
+    func testBatchPreflightRejectsMissingPermissionStaleOrFixedBeforeMovingAnything() {
+        for failure in [WindowIssue.permission, .fixed, .unavailable, .focus] {
+            let a = Fixture(), b = Fixture(), moves = group(a, b)
+            var state = Placements<Fixture>()
+            if failure == .focus { b.rect.origin.y += 1 } else { b.issue = failure }
+            XCTAssertThrowsError(try state.applyBatch(moves, check: { try $0.validate() }) {
+                try $0.apply($1, current: $2)
+            }) { XCTAssertEqual($0 as? WindowIssue, failure) }
+            XCTAssertEqual(a.writes + b.writes, 0)
+            XCTAssertNil(state.last(a))
+        }
+    }
+
+    func testBatchRestoresEarlierWritesOnMinimumSizeOrPartialWrite() throws {
+        for partial in [false, true] {
+            let a = Fixture(), b = Fixture()
+            var state = Placements<Fixture>()
+            XCTAssertNil(try state.arrange(.top, window: a, screens: [screen], gap: 8, mode: .stay))
+            let pair = group(a, b)
+            var fail = true
+            XCTAssertThrowsError(try state.applyBatch(pair, check: { try $0.validate() }) { window, target, current in
+                if window == b, fail {
+                    fail = false
+                    if partial {
+                        b.rect.size = target.size
+                        throw WindowIssue.unavailable
+                    }
+                    b.minimumWidth = 800
+                    defer { b.minimumWidth = 0 }
+                    return try b.apply(target, current: current)
+                }
+                return try window.apply(target, current: current)
+            }) { XCTAssertEqual($0 as? WindowIssue, partial ? .unavailable : .constrained) }
+            XCTAssertEqual(a.rect, pair[0].original)
+            XCTAssertEqual(b.rect, pair[1].original)
+            XCTAssertEqual(state.last(a)?.command?.tile, .top)
+            XCTAssertNil(state.last(b))
+        }
+    }
+
+    func testCancelledBatchNeverOverwritesSubsequentInput() {
+        let a = Fixture(), b = Fixture()
+        var state = Placements<Fixture>()
+        let pair = group(a, b)
+        var active = true
+        XCTAssertThrowsError(try state.applyBatch(pair, check: { _ in
+            if !active { throw WindowIssue.focus }
+        }) { window, target, current in
+            let final = try window.apply(target, current: current)
+            active = false
+            return final
+        })
+        XCTAssertEqual(a.writes, 1)
+        XCTAssertEqual(b.writes, 0)
+        XCTAssertEqual(state.last(a)?.original, pair[0].original)
     }
 }

@@ -12,7 +12,17 @@ private struct Diagram: View {
             let rim = Path(roundedRect: box, cornerRadius: 4)
             context.stroke(rim, with: .color(.secondary.opacity(0.65)), lineWidth: 1.25)
             let content = box.insetBy(dx: 2, dy: 2)
-            if let r = tile.target(in: content, current: content.insetBy(dx: 6, dy: 4), gap: 0) {
+            if Tile.multipleWindows.contains(tile) {
+                let scale: CGFloat = 4
+                let area = CGRect(x: 0, y: 0, width: content.width * scale, height: content.height * scale)
+                for (index, cell) in tile.groupTargets(in: area, gap: 0).enumerated() {
+                    let rect = CGRect(x: content.minX + cell.minX / scale, y: content.minY + cell.minY / scale,
+                                      width: cell.width / scale, height: cell.height / scale)
+                    let tint: Color = highlighted ? .accentColor : .primary
+                    context.fill(Path(roundedRect: rect.insetBy(dx: 0.6, dy: 0.6), cornerRadius: 1),
+                                 with: .color(tint.opacity(index == 0 ? 0.8 : 0.36)))
+                }
+            } else if let r = tile.target(in: content, current: content.insetBy(dx: 6, dy: 4), gap: 0) {
                 context.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(highlighted ? .accentColor : .primary.opacity(0.7)))
             }
         }
@@ -30,6 +40,7 @@ struct ShortcutGroup {
         ShortcutGroup(title: "Thirds", tiles: [.firstThird, .middleThird, .lastThird, .firstTwo, .middleTwo, .lastTwo])
     ]
     static let all = placements + [
+        ShortcutGroup(title: "Multiple windows", tiles: Tile.multipleWindows),
         ShortcutGroup(title: "Size and position", tiles: [.maximize, .maximizeHeight, .larger, .smaller, .center, .restore]),
         ShortcutGroup(title: "Displays", tiles: [.previous, .next])
     ]
@@ -78,6 +89,7 @@ struct PrimaryPanel: View {
     @ObservedObject var services: ZenServices
     let perform: (Tile) -> Void
     let settings: () -> Void
+    @State private var hoveredGroup: Tile?
 
     var body: some View {
         VStack(spacing: 11) {
@@ -99,6 +111,7 @@ struct PrimaryPanel: View {
                         }
                     }
                 }
+                multipleWindows
                 HStack {
                     action(.smaller)
                     action(.larger)
@@ -118,6 +131,40 @@ struct PrimaryPanel: View {
                 if let message = model.message { ZenHint(message) }
             }
         }.padding(15).frame(width: 356).zenPanelStyle()
+    }
+
+    private var multipleWindows: some View {
+        VStack(spacing: 5) {
+            HStack {
+                Text("Multiple windows").fontWeight(.medium)
+                Spacer()
+                if let tile = hoveredGroup {
+                    Text(tile.title)
+                    if let key = model.keys[tile], !model.conflicts.contains(tile) {
+                        Text(key.label)
+                    }
+                }
+            }.font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                ForEach(Tile.multipleWindows, id: \.self) { tile in
+                    let active = hoveredGroup == tile
+                    Button { perform(tile) } label: {
+                        Diagram(tile: tile, highlighted: active)
+                            .frame(width: 31, height: 22)
+                            .frame(maxWidth: .infinity).frame(height: 34)
+                            .background(active ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.055),
+                                        in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tile.title).accessibilityIdentifier("tile." + tile.rawValue)
+                    .help(tile.title + " — arrange the frontmost windows on this display")
+                    .onHover { entered in
+                        if entered { hoveredGroup = tile } else if active { hoveredGroup = nil }
+                    }
+                }
+            }
+        }
     }
 
     private func action(_ tile: Tile) -> some View {

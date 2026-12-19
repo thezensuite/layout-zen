@@ -270,7 +270,7 @@ final class HelperSession {
                 guard retained(), current.near(item.frame) else { throw WindowIssue.focus }
                 let requested = try ref.helperTarget(target, in: plan.layout.display.work, current: current)
                 let result = try ref.apply(requested, current: current, whileActive: retained)
-                state.placements.recordHelper(ref, original: item.frame, result: result)
+                state.placements.recordPlacement(ref, original: item.frame, result: result)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.valid else { self?.cancel(); return }
                     self.plan?.completed.insert(slot)

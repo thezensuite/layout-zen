@@ -73,7 +73,8 @@ final class EdgeMonitor {
             height = primary.frame.maxY
             pressed = true
             lastProbe = -.infinity
-            engine.pointerDown(at: event.cgEvent?.location ?? pointer, trackDrag: model.drag)
+            engine.pointerDown(at: event.cgEvent?.location ?? pointer, trackDrag: model.drag,
+                               trackResize: model.adjacent.contains(.dragging))
             return
         }
         guard pressed else { return }
@@ -91,19 +92,20 @@ final class EdgeMonitor {
                 }
                 return
             }
-            guard model.drag, observedDrag else { return }
+            guard (model.drag || model.adjacent.contains(.dragging)), observedDrag else { return }
             engine.release(at: p, path: path, model: model) { [weak self] issue in
                 self?.model.message = issue?.rawValue
             }
             return
         }
         observedDrag = true
-        guard model.drag else { return }
+        guard model.drag || model.adjacent.contains(.dragging) else { return }
         if escape == nil {
             escape = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 if e.keyCode == 53 { self?.cancel() }
             }
         }
+        guard model.drag else { return }
         if confirmed {
             if previous.tile != path.tile || previous.screen != path.screen { update() }
             engine.followGrip()

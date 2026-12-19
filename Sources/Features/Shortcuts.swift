@@ -83,6 +83,9 @@ struct BindingKey: Codable, Hashable {
 final class Model: ObservableObject {
     @Published var gap: Double { didSet { defaults?.set(gap, forKey: "gap") } }
     @Published var drag: Bool { didSet { defaults?.set(drag, forKey: "drag"); reconfigure?() } }
+    @Published var adjacent: AdjacentOptions {
+        didSet { defaults?.set(adjacent.rawValue, forKey: "adjacent"); reconfigure?() }
+    }
     @Published var doubleClickTitleBar: Bool {
         didSet { defaults?.set(doubleClickTitleBar, forKey: "doubleClickTitleBar"); reconfigure?() }
     }
@@ -117,6 +120,8 @@ final class Model: ObservableObject {
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
+        adjacent = AdjacentOptions(rawValue: defaults?.integer(forKey: "adjacent") ?? 0)
+            .intersection([.dragging, .resizing, .cycling])
         doubleClickTitleBar = defaults?.bool(forKey: "doubleClickTitleBar") ?? false
         repeatMaximize = defaults?.bool(forKey: "repeatMaximize") ?? false
         layoutHelper = defaults?.bool(forKey: "layoutHelper") ?? false
