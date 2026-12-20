@@ -65,10 +65,23 @@ verify_image() {
     spctl --assess --type open --context context:primary-signature -v "$1"
 }
 
+notary_auth() {
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+        : "${ASC_KEY_FILE:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}"
+        auth=(--key "$ASC_KEY_FILE" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+    else
+        : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to a notarytool Keychain profile name}"
+        auth=(--keychain-profile "$NOTARY_PROFILE")
+    fi
+}
+
 submit() {
-    : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to a notarytool Keychain profile name}"
+    notary_auth
     local receipt="$1.notary.plist"
-    if ! xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" \
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+        receipt=$(mktemp "$RUNNER_TEMP/notary.XXXXXXXX")
+    fi
+    if ! xcrun notarytool submit "$1" "${auth[@]}" \
             --wait --output-format plist > "$receipt"; then
         cat "$receipt" >&2
         fail "Submission failed. Check notarytool history before retrying."
@@ -89,7 +102,7 @@ sign_image() {
 
 case "${1:-}" in
     check)
-        : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to a notarytool Keychain profile name}"
+        notary_auth
         security find-identity -v -p codesigning | grep -F "\"$identity\"" >/dev/null ||
             fail "No matching Developer ID Application identity with a private key"
         ;;

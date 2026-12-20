@@ -1,0 +1,166 @@
+name: LayoutZen release
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Only publish promotes an existing notarized rehearsal
+        type: choice
+        options: [rehearse, publish]
+        required: true
+      expected_sha:
+        description: Reviewed full main SHA
+        type: string
+        required: true
+      previous:
+        description: Latest stable tag, including v
+        type: string
+        required: true
+      rehearsal:
+        description: Successful rehearsal run ID, required for publication
+        type: string
+
+permissions: {}
+concurrency:
+  group: layoutzen-release
+  cancel-in-progress: false
+
+env:
+  ZEN_OPERATION: ${{ inputs.operation }}
+  ZEN_EXPECTED_SHA: ${{ inputs.expected_sha }}
+  ZEN_PREVIOUS: ${{ inputs.previous }}
+  ZEN_REHEARSAL: ${{ inputs.rehearsal }}
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'thezensuite/layout-zen' && github.repository_id == '1500855103' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.sha == inputs.expected_sha
+    runs-on: ubuntu-24.04
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - name: Check the protected commit, predecessor, version and notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/delivery.py plan
+
+  test:
+    needs: plan
+    if: inputs.operation == 'rehearse'
+    uses: ./.github/workflows/build.yml
+    permissions: {contents: read}
+
+  prepare:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions: {contents: read}
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - id: pack
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          python3 -B ci/delivery.py prepare
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned/candidate.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: prepare
+    if: inputs.operation == 'rehearse'
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 120
+    permissions: {contents: read, actions: read}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact || '0' }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/unsigned
+      - name: Verify the candidate and prepare pinned tools
+        env:
+          DIGEST: ${{ needs.prepare.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test "$(shasum -a 256 "$RUNNER_TEMP/unsigned/candidate.zip" | cut -d' ' -f1)" = "$DIGEST"
+          mkdir "$RUNNER_TEMP/image"
+          ditto -xk "$RUNNER_TEMP/unsigned/candidate.zip" "$RUNNER_TEMP/image"
+          python3 -B ci/delivery.py inspect
+          swiftc ci/verify.swift -o "$RUNNER_TEMP/verify"
+          swiftc ci/AppleEnvelope.swift -o "$RUNNER_TEMP/open-apple"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o DeveloperIDG2CA.cer \
+            https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          echo 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  DeveloperIDG2CA.cer' | shasum -a 256 -c -
+          curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o sparkle.zip \
+            https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-for-Swift-Package-Manager.zip
+          echo 'f5328479d1cc4474e22ee872b4bba05f1db736490aedf9edfa50cf07f98a6c15  sparkle.zip' | shasum -a 256 -c -
+          ditto -xk sparkle.zip sparkle
+          test -x sparkle/bin/generate_appcast
+          test -x sparkle/bin/sign_update
+      - name: Recheck main and verify the previous appcast and DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/delivery.py before-sign
+      - name: Confirm the existing Sparkle signing account
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: ci/feed.sh check
+      - name: Sign, notarize and staple both the app and the disk image
+        env:
+          ZEN_APPLE_ENVELOPE_V1: ${{ secrets.ZEN_APPLE_ENVELOPE_V1 }}
+          ZEN_APPLE_RELEASE_KEY_V1: ${{ secrets.ZEN_APPLE_RELEASE_KEY_V1 }}
+        run: python3 -B ci/apple.py
+      - name: Sign the final bytes and verify both signatures
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: ci/feed.sh sign
+      - id: verify
+        run: python3 -B ci/delivery.py digest
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: verified-${{ github.run_attempt }}-${{ steps.verify.outputs.digest }}
+          path: ${{ runner.temp }}/final/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: plan
+    if: inputs.operation == 'publish'
+    environment: release
+    permissions: {contents: write, actions: read}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B ci/delivery.py promotion
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ steps.promote.outputs.artifact || '0' }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.rehearsal }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/final
+      - name: Verify every draft asset before making the release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_DIGEST: ${{ steps.promote.outputs.digest }}
+        run: python3 -B ci/delivery.py publish

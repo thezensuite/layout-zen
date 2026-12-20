@@ -98,8 +98,9 @@ def bump(folder, version):
 
     readme = folder / "README.md"
     doc = readme.read_text()
-    if old == "0.0.0":
-        marker = "<!-- zen-downloads -->"
+    latest = f"[Download LayoutZen and its SHA-256 checksum]({BASE}/releases/latest)"
+    if old == "0.0.0" or latest in doc:
+        marker = "<!-- zen-downloads -->" if old == "0.0.0" else latest
         require(doc.count(marker) == 1, "Missing initial README download marker")
         dmg, checksum, _ = files(version)
         url = f"{BASE}/releases/download/v{version}"
