@@ -292,27 +292,13 @@ final class WindowEngine {
         let gap = model.gap
         let requestedAt = ProcessInfo.processInfo.systemUptime
         let helper = prepareHelper(.drag, tile: path.tile, model: model)
-        worker.async { [state, running, interaction, worker] in
-            guard let drag = state.drag, running.withLock({ $0 }), interaction.withLock({ $0 == token }) else {
+        worker.async { [state, running, interaction] in
+            guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else {
                 DispatchQueue.main.async { helper?.cancel() }
                 return
             }
-            guard state.confirm(point) else {
+            guard interaction.withLock({ $0 == token }) else {
                 DispatchQueue.main.async { helper?.cancel() }
-                // A quick release can beat the window's first AX move. Never infer
-                // motion from the pointer alone (text selection, resize, file drag).
-                guard path.tile == nil, state.placements.last(drag.window)?.result == drag.intent.original else { return }
-                worker.asyncAfter(deadline: .now() + 0.060) {
-                    let active = {
-                        let age = ProcessInfo.processInfo.systemUptime - requestedAt
-                        return age < 0.35 && interaction.withLock { $0 == token } &&
-                            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) >= age &&
-                            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseDown) >= age
-                    }
-                    guard active() else { return }
-                    _ = try? state.placements.detach(drag.window, intent: drag.intent, pointer: { point },
-                                                     confirmMovementAt: point, whileActive: active)
-                }
                 return
             }
             do {
@@ -334,6 +320,27 @@ final class WindowEngine {
             } catch {
                 let issue = error as? WindowIssue ?? .unavailable
                 DispatchQueue.main.async { helper?.cancel(); completion(issue) }
+            }
+        }
+        if path.tile == nil { retryLatePull(at: point, token: token, requestedAt: requestedAt) }
+    }
+
+    /// A quick release can beat the window’s first AX move. Capture the pending
+    /// drag on the serial worker after the normal release and before clearDrag.
+    private func retryLatePull(at point: CGPoint, token: Int, requestedAt: TimeInterval) {
+        worker.async { [state, worker, interaction] in
+            guard !state.moved, let drag = state.drag,
+                  state.placements.last(drag.window)?.result == drag.intent.original else { return }
+            worker.asyncAfter(deadline: .now() + 0.060) {
+                let active = {
+                    let age = ProcessInfo.processInfo.systemUptime - requestedAt
+                    return age < 0.35 && interaction.withLock { $0 == token } &&
+                        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) >= age &&
+                        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseDown) >= age
+                }
+                guard active() else { return }
+                _ = try? state.placements.detach(drag.window, intent: drag.intent, pointer: { point },
+                                                 confirmMovementAt: point, whileActive: active)
             }
         }
     }
