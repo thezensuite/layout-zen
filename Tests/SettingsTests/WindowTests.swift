@@ -322,6 +322,48 @@ extension WindowTests {
         }
     }
 
+    func testReleaseAfterTheFirstResizeFinishesOnlyTheCurrentGesture() {
+        let release = DragRelease()
+        let end = CGPoint(x: 1060, y: 220)
+        XCTAssertTrue(release.canFinish(10, current: 10, held: true))
+        XCTAssertFalse(release.canFinish(10, current: 10, held: false)) // Cancel without mouse-up.
+        XCTAssertNil(release.point(for: 10))
+        release.finish(10, at: end)
+        XCTAssertTrue(release.canFinish(10, current: 10, held: false))
+        XCTAssertEqual(release.point(for: 10), end)
+        XCTAssertNil(release.point(for: 11))
+        XCTAssertFalse(release.canFinish(10, current: 11, held: false))
+        XCTAssertFalse(release.canFinish(10, current: 11, held: true))
+        XCTAssertFalse(release.canFinish(11, current: 11, held: false))
+    }
+
+    func testReleaseBeforeFirstAccessibilityMoveNeedsRealWindowMotion() throws {
+        let a = Fixture()
+        a.rect = CGRect(x: 170, y: 476, width: 570, height: 424)
+        var state = Placements<Fixture>()
+        XCTAssertNil(try state.arrange(.left, window: a, screens: [desktop], gap: 0, mode: .stay))
+        let intent = DragIntent(original: a.rect, start: CGPoint(x: 120, y: 44))
+        let end = CGPoint(x: 1060, y: 220)
+        let writes = a.writes
+        func retry(active: Bool = true) throws {
+            try state.detach(a, intent: intent, pointer: { end }, confirmMovementAt: end, whileActive: { active })
+        }
+        try retry() // Selecting text leaves the window in place.
+        a.rect.origin.x = 1400
+        a.rect.size.width += 8
+        try retry() // A resize is not a pull.
+        a.rect.size.width -= 8
+        try retry(active: false)
+        a.issue = .focus
+        XCTAssertThrowsError(try retry())
+        XCTAssertEqual(a.writes, writes)
+        a.issue = nil
+        try retry()
+        XCTAssertEqual(a.rect, CGRect(x: 940, y: 206, width: 570, height: 424))
+        try retry()
+        XCTAssertEqual(a.writes, writes + 1)
+    }
+
     func testVerticalSlipWithAStableHorizontalGrip() throws {
         let pointer = CGPoint(x: 1060, y: 220)
         for startX: CGFloat in [916, 928] {
