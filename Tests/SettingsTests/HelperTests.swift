@@ -19,6 +19,26 @@ final class HelperTests: XCTestCase {
                                frame: frame ?? floating, minimized: minimized, previewID: nil)
     }
 
+    func testOnlyRestorableMinimizedDocumentsMayHaveATransientDialogSubrole() {
+        func eligible(_ subrole: String? = kAXDialogSubrole, minimized: Bool = true,
+                      role: String? = kAXWindowRole, modal: Bool? = false, restore: Bool = true) -> Bool {
+            WindowRef.helperEligible(subrole: subrole, minimized: minimized, role: role, modal: modal,
+                                     canRestore: restore)
+        }
+        XCTAssertTrue(eligible(kAXStandardWindowSubrole, minimized: false, restore: false))
+        XCTAssertTrue(eligible(kAXStandardWindowSubrole))
+        XCTAssertTrue(eligible())
+        XCTAssertFalse(eligible(minimized: false))
+        XCTAssertFalse(eligible(role: kAXSheetRole))
+        XCTAssertFalse(eligible(role: nil))
+        XCTAssertFalse(eligible(modal: true))
+        XCTAssertFalse(eligible(modal: nil))
+        XCTAssertFalse(eligible(restore: false))
+        XCTAssertFalse(eligible(kAXSystemDialogSubrole))
+        XCTAssertFalse(eligible(kAXFloatingWindowSubrole))
+        XCTAssertFalse(eligible(nil))
+    }
+
     @MainActor func testHelperIsOptInPerSourceAndRespectsStageManager() throws {
         let domain = "test." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))

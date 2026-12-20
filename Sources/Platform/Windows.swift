@@ -114,6 +114,14 @@ protocol ArrangedWindow: Equatable {
     func validate() throws
     func frame() throws -> CGRect
     func apply(_ target: CGRect, current: CGRect) throws -> CGRect
+    func apply(_ target: CGRect, current: CGRect, whileActive: () -> Bool) throws -> CGRect
+}
+
+extension ArrangedWindow {
+    func apply(_ target: CGRect, current: CGRect, whileActive: () -> Bool) throws -> CGRect {
+        guard whileActive() else { throw WindowIssue.focus }
+        return try apply(target, current: current)
+    }
 }
 
 /// Only the worker queue may access these AX references and placement histories.
@@ -383,22 +391,28 @@ private extension CGRect {
     }
 }
 
-/// AppKit can keep moving a window after its first AX resize. Only nudge its horizontal
-/// position when the original right-hand grab is about to slip out of the restored frame.
+/// AppKit can keep moving the window after its first AX resize. Correct each axis
+/// independently so a good horizontal grip cannot hide a vertical slip.
 struct RestoredGrip<Window: ArrangedWindow> {
     let window: Window
     let size: CGSize
-    let offset: CGFloat
+    let offset: CGPoint
 
     func correct(pointer: () -> CGPoint?, whileActive: () -> Bool) throws {
         guard whileActive() else { return }
         try window.validate()
         let frame = try window.frame()
-        guard frame.size == size, let point = pointer(), whileActive(),
-              frame.maxX - point.x < (size.width - offset) / 2 else { return }
+        guard frame.size == size, let point = pointer(), point.x.isFinite, point.y.isFinite,
+              whileActive() else { return }
         var target = frame
-        target.origin.x = (point.x - offset).rounded()
-        _ = try window.apply(target, current: frame)
+        if point.x < frame.minX || frame.maxX - point.x < (size.width - offset.x) / 2 {
+            target.origin.x = (point.x - offset.x).rounded()
+        }
+        if point.y < frame.minY || point.y >= frame.maxY {
+            target.origin.y = (point.y - offset.y).rounded()
+        }
+        guard target != frame else { return }
+        _ = try window.apply(target, current: frame, whileActive: whileActive)
     }
 }
 
@@ -446,7 +460,8 @@ struct Placements<Window: ArrangedWindow> {
         let frame = try window.frame()
         guard frame.size == intent.original.size, whileActive() else { return nil }
         let target = intent.detachedFrame(moving: frame, size: saved.original.size, pointer: pointer())
-        _ = try window.apply(target, current: frame)
+        guard whileActive() else { return nil }
+        _ = try window.apply(target, current: frame, whileActive: whileActive)
         history.removeAll { $0.window == window }
         // The resize itself may still be in flight. Follow only once the requested size is observed.
         guard let offset = intent.restoredGrip(in: target.size) else { return nil }

@@ -322,6 +322,43 @@ extension WindowTests {
         }
     }
 
+    func testVerticalSlipWithAStableHorizontalGrip() throws {
+        let pointer = CGPoint(x: 1060, y: 220)
+        for startX: CGFloat in [916, 928] {
+            for startY: CGFloat in [38, 44, 51] {
+                let a = Fixture()
+                a.rect = CGRect(x: 170, y: 476, width: 570, height: 424)
+                var state = Placements<Fixture>()
+                XCTAssertNil(try state.arrange(.left, window: a, screens: [desktop], gap: 0, mode: .stay))
+                let intent = DragIntent(original: a.rect, start: CGPoint(x: startX, y: startY))
+                let expectedY = pointer.y - (startY - a.rect.minY)
+                // A fast release can be the first sample that actually restores the size.
+                a.rect.origin = CGPoint(x: 120, y: 248)
+                let grip = try XCTUnwrap(state.detach(a, intent: intent, pointer: { pointer }, whileActive: { true }))
+                let expected = CGRect(x: 522, y: expectedY, width: 570, height: 424)
+                XCTAssertEqual(a.rect, expected)
+                // Actual paused frame from #12, plus an overshoot in the other direction.
+                for slippedY: CGFloat in [248, pointer.y - 424, -260] {
+                    a.rect.origin.y = slippedY
+                    try grip.correct(pointer: { pointer }, whileActive: { true })
+                    XCTAssertEqual(a.rect, expected)
+                    XCTAssertTrue(a.rect.contains(pointer))
+                    let writes = a.writes
+                    try grip.correct(pointer: { pointer }, whileActive: { true })
+                    XCTAssertEqual(a.writes, writes)
+                }
+                // Preserve a safe horizontal position, even when y still needs correction.
+                a.rect.origin = CGPoint(x: 523, y: 248)
+                var active = true
+                try grip.correct(pointer: { active = false; return pointer }, whileActive: { active })
+                XCTAssertEqual(a.rect.minY, 248)
+                try grip.correct(pointer: { pointer }, whileActive: { true })
+                XCTAssertEqual(a.rect.minY, expectedY)
+                XCTAssertEqual(a.rect.minX, 523)
+            }
+        }
+    }
+
     func testGripLeavesLeftGrabAndCancelledOrResizedWindowsAlone() throws {
         for x: CGFloat in [120, 928] {
             let a = Fixture()

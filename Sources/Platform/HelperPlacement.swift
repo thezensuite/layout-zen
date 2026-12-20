@@ -20,13 +20,18 @@ extension WindowRef {
             throw WindowIssue.unavailable
         }
         try check()
-        guard ZenAX.attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-              ZenAX.attribute(window, "AXFullScreen") as? Bool != true else { throw WindowIssue.fixed }
+        guard helperMinimized() == minimized else { throw WindowIssue.fixed }
         if minimized {
             try check()
             let status = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
             guard status == .success || status == .cannotComplete else { throw WindowIssue.unavailable }
-            try waitFor { ZenAX.attribute(window, kAXMinimizedAttribute) as? Bool == false }
+            // The minimized flag can clear before the standard subrole returns.
+            // Never raise, focus or move a window that is still a dialog.
+            try waitFor {
+                ZenAX.attribute(window, kAXMinimizedAttribute) as? Bool == false &&
+                ZenAX.attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole &&
+                ZenAX.attribute(window, "AXFullScreen") as? Bool != true
+            }
         }
         try check()
         _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)

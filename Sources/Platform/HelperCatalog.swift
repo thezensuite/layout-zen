@@ -2,6 +2,39 @@ import AppKit
 import LayoutZenCore
 import ZenCompatibility
 
+extension WindowRef {
+    /// A minimized AppKit document can temporarily report AXDialog on macOS 27.
+    /// Do not admit a visible dialog, sheet or panel via this exception.
+    static func helperEligible(subrole: String?, minimized: Bool,
+                               role: @autoclosure () -> String?, modal: @autoclosure () -> Bool?,
+                               canRestore: @autoclosure () -> Bool) -> Bool {
+        if subrole == kAXStandardWindowSubrole { return true }
+        return minimized && subrole == kAXDialogSubrole && role() == kAXWindowRole &&
+            modal() == false && canRestore()
+    }
+
+    private func canRestoreDocument() -> Bool {
+        var writable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(window, kAXMinimizedAttribute as CFString, &writable) == .success,
+              writable.boolValue, let button = ZenAX.element(window, kAXMinimizeButtonAttribute) else { return false }
+        ZenAX.setTimeout(0.05, on: button)
+        return ZenAX.attribute(button, kAXSubroleAttribute) as? String == kAXMinimizeButtonSubrole &&
+            ZenAX.attribute(button, kAXEnabledAttribute) as? Bool == true
+    }
+
+    /// nil means the exact window is ineligible for the helper.
+    func helperMinimized() -> Bool? {
+        let minimized = ZenAX.attribute(window, kAXMinimizedAttribute) as? Bool == true
+        guard Self.helperEligible(subrole: ZenAX.attribute(window, kAXSubroleAttribute) as? String,
+                                  minimized: minimized,
+                                  role: ZenAX.attribute(window, kAXRoleAttribute) as? String,
+                                  modal: ZenAX.attribute(window, kAXModalAttribute) as? Bool,
+                                  canRestore: canRestoreDocument()),
+              ZenAX.attribute(window, "AXFullScreen") as? Bool != true else { return nil }
+        return minimized
+    }
+}
+
 struct HelperCandidate: Equatable {
     let ref: WindowRef
     let pid: pid_t
@@ -81,10 +114,8 @@ struct HelperCatalog {
                 guard active(), ProcessInfo.processInfo.systemUptime < now + 0.15 else { break }
                 ZenAX.setTimeout(0.05, on: window)
                 let ref = WindowRef(app: app, window: window)
-                guard ZenAX.attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-                      ZenAX.attribute(window, "AXFullScreen") as? Bool != true,
+                guard let minimized = ref.helperMinimized(),
                       let frame = try? ref.frame(), Display.containing(frame, in: screens) == display else { continue }
-                let minimized = ZenAX.attribute(window, kAXMinimizedAttribute) as? Bool == true
                 let title = ZenAX.attribute(window, kAXTitleAttribute) as? String
                 let hits = minimized ? [] : matches(byOwner[pid] ?? [], pid: pid, frame: frame, title: title)
                 guard minimized || !hits.isEmpty else { continue }

@@ -19,18 +19,25 @@ public struct DragIntent {
 
 extension DragIntent {
     /// Only re-anchor a grab that would land at or beyond the narrower window's right edge.
-    public func restoredGrip(in size: CGSize) -> CGFloat? {
+    public func restoredGrip(in size: CGSize) -> CGPoint? {
         let available = size.width - min(32, size.width / 2)
-        guard size.width < original.width, start.x - original.minX > available else { return nil }
-        return available
+        guard size.width > 0, size.height > 0, size.width < original.width,
+              start.x - original.minX > available else { return nil }
+        let margin = min(1, size.height / 2)
+        let y = min(max(start.y - original.minY, margin), size.height - margin)
+        return CGPoint(x: available, y: y)
     }
 
     public func detachedFrame(moving: CGRect, size: CGSize, pointer: CGPoint? = nil) -> CGRect {
         var origin = moving.origin
         if let grip = restoredGrip(in: size) {
             // The AX frame can lag behind the pointer while a window is being dragged.
-            let x = pointer?.x ?? (moving.minX + start.x - original.minX)
-            origin.x = (x - grip).rounded()
+            if let pointer, pointer.x.isFinite, pointer.y.isFinite {
+                origin.x = (pointer.x - grip.x).rounded()
+                origin.y = (pointer.y - grip.y).rounded()
+            } else {
+                origin.x = (moving.minX + start.x - original.minX - grip.x).rounded()
+            }
         }
         return CGRect(origin: origin, size: size)
     }
