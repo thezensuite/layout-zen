@@ -102,11 +102,20 @@ struct WindowRef: ArrangedWindow, Hashable {
             try write(resize, extent)
         }
         try write(move, pos)
+        var result = try frame()
         if changingSize {
-            try write(resize, extent)
-            if try frame().origin != point { try write(move, pos) }
+            // A successful shrink already set the size. Reapplying it mid-drag can
+            // move the title bar back under AppKit's previous pointer sample.
+            if result.size != size {
+                try write(resize, extent)
+                result = try frame()
+            }
+            if result.origin != point {
+                try write(move, pos)
+                result = try frame()
+            }
         }
-        return try frame()
+        return result
     }
 }
 
@@ -114,6 +123,14 @@ protocol ArrangedWindow: Equatable {
     func validate() throws
     func frame() throws -> CGRect
     func apply(_ target: CGRect, current: CGRect) throws -> CGRect
+    func apply(_ target: CGRect, current: CGRect, whileActive: () -> Bool) throws -> CGRect
+}
+
+extension ArrangedWindow {
+    func apply(_ target: CGRect, current: CGRect, whileActive: () -> Bool) throws -> CGRect {
+        guard whileActive() else { throw WindowIssue.focus }
+        return try apply(target, current: current)
+    }
 }
 
 /// Only the worker queue may access these AX references and placement histories.
@@ -130,6 +147,24 @@ final class WindowState: @unchecked Sendable {
     }
 }
 
+/// Mouse-up ends pointer tracking but must not interrupt an AX shrink between
+/// sizing and positioning. Escape, shutdown and a later gesture still cancel it.
+struct DragRelease: Sendable {
+    private let last = OSAllocatedUnfairLock<(token: Int, point: CGPoint)?>(initialState: nil)
+
+    func finish(_ token: Int, at point: CGPoint) {
+        last.withLock { $0 = (token, point) }
+    }
+
+    func point(for token: Int) -> CGPoint? {
+        last.withLock { $0?.token == token ? $0?.point : nil }
+    }
+
+    func canFinish(_ token: Int, current: Int, held: Bool) -> Bool {
+        current == token && (held || point(for: token) != nil)
+    }
+}
+
 @MainActor
 final class WindowEngine {
     private var helper: HelperSession?
@@ -138,6 +173,9 @@ final class WindowEngine {
     private var activeDrag: OSAllocatedUnfairLock<Bool>?
     private var followingGrip = false
     private var probing = false
+    private var pendingDrag: CGPoint?
+    private var pendingGrip = false
+    private let dragRelease = DragRelease()
     private var pending = 0
     private let running = OSAllocatedUnfairLock(initialState: true)
     private let interaction = OSAllocatedUnfairLock(initialState: 0)
@@ -173,41 +211,76 @@ final class WindowEngine {
         }
     }
 
-    func checkDrag(_ point: CGPoint, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
-        guard !probing, let active = activeDrag else { return }
+    func checkDrag(_ point: CGPoint, retry: Bool = true,
+                   completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+        guard let active = activeDrag else { return }
+        // AX may still be reading the initial frame when the final drag event arrives.
+        if probing { pendingDrag = point; return }
         probing = true
-        worker.async { [state] in
+        let token = interaction.withLock { $0 }
+        worker.async { [state, interaction, dragRelease] in
             let moved = active.withLock { $0 } && state.confirm(point)
             if moved, let drag = state.drag {
                 state.grip = try? state.placements.detach(drag.window, intent: drag.intent,
-                    pointer: { CGEvent(source: nil)?.location ?? point }, whileActive: { active.withLock { $0 } })
+                    pointer: { dragRelease.point(for: token) ?? CGEvent(source: nil)?.location ?? point },
+                    whileActive: {
+                        dragRelease.canFinish(token, current: interaction.withLock { $0 },
+                                              held: active.withLock { $0 })
+                    })
             }
+            let retryIfStill = !moved && retry && state.drag.map {
+                state.placements.last($0.window)?.result == $0.intent.original
+            } == true
             DispatchQueue.main.async { [follow = state.grip != nil] in
-                self.probing = false
                 guard active.withLock({ $0 }) else { return }
+                self.probing = false
+                let latest = self.pendingDrag
+                self.pendingDrag = nil
+                if !moved, let latest {
+                    self.checkDrag(latest, completion: completion)
+                    return
+                }
+                if retryIfStill {
+                    // A paused pointer sends no more events. AX can still be one frame behind.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) {
+                        guard active.withLock({ $0 }), !self.probing, !self.followingGrip,
+                              self.interaction.withLock({ $0 == token }) else { return }
+                        self.checkDrag(point, retry: false, completion: completion)
+                    }
+                    return
+                }
                 self.followingGrip = follow
-                self.followGrip()
+                self.followGrip(immediate: true)
                 completion(moved)
             }
         }
     }
 
     /// Coalesce drag events into one trailing sample, including when the pointer pauses before mouse-up.
-    func followGrip() {
-        guard followingGrip, !probing, let active = activeDrag else { return }
+    func followGrip(immediate: Bool = false) {
+        guard followingGrip, let active = activeDrag else { return }
+        if probing { pendingGrip = true; return }
         probing = true
-        worker.asyncAfter(deadline: .now() + 0.025) { [state] in
+        pendingGrip = false
+        worker.asyncAfter(deadline: .now() + (immediate ? 0 : 0.025)) { [state] in
             if active.withLock({ $0 }) {
                 try? state.grip?.correct(pointer: { CGEvent(source: nil)?.location },
                                          whileActive: { active.withLock { $0 } })
             }
-            DispatchQueue.main.async { self.probing = false }
+            DispatchQueue.main.async {
+                guard active.withLock({ $0 }) else { return }
+                self.probing = false
+                if self.pendingGrip { self.followGrip() }
+            }
         }
     }
 
     func clearDrag() {
         activeDrag?.withLock { $0 = false }
         activeDrag = nil
+        probing = false
+        pendingDrag = nil
+        pendingGrip = false
         followingGrip = false
         worker.async { [state] in state.drag = nil; state.grip = nil; state.moved = false }
     }
@@ -215,11 +288,16 @@ final class WindowEngine {
     func release(at point: CGPoint, path: SnapPath, model: Model,
                  completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
         let token = interaction.withLock { $0 }
+        dragRelease.finish(token, at: point)
         let gap = model.gap
         let requestedAt = ProcessInfo.processInfo.systemUptime
         let helper = prepareHelper(.drag, tile: path.tile, model: model)
         worker.async { [state, running, interaction] in
             guard let drag = state.drag, state.confirm(point), running.withLock({ $0 }) else {
+                DispatchQueue.main.async { helper?.cancel() }
+                return
+            }
+            guard interaction.withLock({ $0 == token }) else {
                 DispatchQueue.main.async { helper?.cancel() }
                 return
             }
@@ -242,6 +320,27 @@ final class WindowEngine {
             } catch {
                 let issue = error as? WindowIssue ?? .unavailable
                 DispatchQueue.main.async { helper?.cancel(); completion(issue) }
+            }
+        }
+        if path.tile == nil { retryLatePull(at: point, token: token, requestedAt: requestedAt) }
+    }
+
+    /// A quick release can beat the window’s first AX move. Capture the pending
+    /// drag on the serial worker after the normal release and before clearDrag.
+    private func retryLatePull(at point: CGPoint, token: Int, requestedAt: TimeInterval) {
+        worker.async { [state, worker, interaction] in
+            guard !state.moved, let drag = state.drag,
+                  state.placements.last(drag.window)?.result == drag.intent.original else { return }
+            worker.asyncAfter(deadline: .now() + 0.060) {
+                let active = {
+                    let age = ProcessInfo.processInfo.systemUptime - requestedAt
+                    return age < 0.35 && interaction.withLock { $0 == token } &&
+                        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) >= age &&
+                        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseDown) >= age
+                }
+                guard active() else { return }
+                _ = try? state.placements.detach(drag.window, intent: drag.intent, pointer: { point },
+                                                 confirmMovementAt: point, whileActive: active)
             }
         }
     }
@@ -383,22 +482,32 @@ private extension CGRect {
     }
 }
 
-/// AppKit can keep moving a window after its first AX resize. Only nudge its horizontal
-/// position when the original right-hand grab is about to slip out of the restored frame.
+/// AppKit can keep moving the window after its first AX resize. Correct each axis
+/// independently so a good horizontal grip cannot hide a vertical slip.
 struct RestoredGrip<Window: ArrangedWindow> {
     let window: Window
     let size: CGSize
-    let offset: CGFloat
+    let offset: CGPoint
 
     func correct(pointer: () -> CGPoint?, whileActive: () -> Bool) throws {
         guard whileActive() else { return }
         try window.validate()
         let frame = try window.frame()
-        guard frame.size == size, let point = pointer(), whileActive(),
-              frame.maxX - point.x < (size.width - offset) / 2 else { return }
+        guard frame.size == size, let point = pointer(), point.x.isFinite, point.y.isFinite,
+              whileActive() else { return }
         var target = frame
-        target.origin.x = (point.x - offset).rounded()
-        _ = try window.apply(target, current: frame)
+        // A pointer inside the document body can still be far from the title bar.
+        // Allow only the same two-point placement tolerance as other AX writes.
+        let x = (point.x - offset.x).rounded()
+        if point.x < frame.minX || point.x >= frame.maxX || abs(frame.minX - x) > 2 {
+            target.origin.x = x
+        }
+        let y = (point.y - offset.y).rounded()
+        if point.y < frame.minY || point.y >= frame.maxY || abs(frame.minY - y) > 2 {
+            target.origin.y = y
+        }
+        guard target != frame else { return }
+        _ = try window.apply(target, current: frame, whileActive: whileActive)
     }
 }
 
@@ -439,14 +548,17 @@ struct Placements<Window: ArrangedWindow> {
 
     @discardableResult
     mutating func detach(_ window: Window, intent: DragIntent, pointer: () -> CGPoint? = { nil },
+                         confirmMovementAt release: CGPoint? = nil,
                          whileActive: () -> Bool) throws -> RestoredGrip<Window>? {
         guard let saved = last(window), saved.result == intent.original,
               saved.original.size != intent.original.size else { return nil }
         try window.validate()
         let frame = try window.frame()
         guard frame.size == intent.original.size, whileActive() else { return nil }
+        if let release, !intent.movedWindow(frame, pointer: release) { return nil }
         let target = intent.detachedFrame(moving: frame, size: saved.original.size, pointer: pointer())
-        _ = try window.apply(target, current: frame)
+        guard whileActive() else { return nil }
+        _ = try window.apply(target, current: frame, whileActive: whileActive)
         history.removeAll { $0.window == window }
         // The resize itself may still be in flight. Follow only once the requested size is observed.
         guard let offset = intent.restoredGrip(in: target.size) else { return nil }

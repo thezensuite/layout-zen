@@ -322,8 +322,95 @@ extension WindowTests {
         }
     }
 
-    func testGripLeavesLeftGrabAndCancelledOrResizedWindowsAlone() throws {
-        for x: CGFloat in [120, 928] {
+    func testReleaseAfterTheFirstResizeFinishesOnlyTheCurrentGesture() {
+        let release = DragRelease()
+        let end = CGPoint(x: 1060, y: 220)
+        XCTAssertTrue(release.canFinish(10, current: 10, held: true))
+        XCTAssertFalse(release.canFinish(10, current: 10, held: false)) // Cancel without mouse-up.
+        XCTAssertNil(release.point(for: 10))
+        release.finish(10, at: end)
+        XCTAssertTrue(release.canFinish(10, current: 10, held: false))
+        XCTAssertEqual(release.point(for: 10), end)
+        XCTAssertNil(release.point(for: 11))
+        XCTAssertFalse(release.canFinish(10, current: 11, held: false))
+        XCTAssertFalse(release.canFinish(10, current: 11, held: true))
+        XCTAssertFalse(release.canFinish(11, current: 11, held: false))
+    }
+
+    func testReleaseBeforeFirstAccessibilityMoveNeedsRealWindowMotion() throws {
+        let a = Fixture()
+        a.rect = CGRect(x: 170, y: 476, width: 570, height: 424)
+        var state = Placements<Fixture>()
+        XCTAssertNil(try state.arrange(.left, window: a, screens: [desktop], gap: 0, mode: .stay))
+        let intent = DragIntent(original: a.rect, start: CGPoint(x: 120, y: 44))
+        let end = CGPoint(x: 1060, y: 220)
+        let writes = a.writes
+        func retry(active: Bool = true) throws {
+            try state.detach(a, intent: intent, pointer: { end }, confirmMovementAt: end, whileActive: { active })
+        }
+        try retry() // Selecting text leaves the window in place.
+        a.rect.origin.x = 1400
+        a.rect.size.width += 8
+        try retry() // A resize is not a pull.
+        a.rect.size.width -= 8
+        try retry(active: false)
+        a.issue = .focus
+        XCTAssertThrowsError(try retry())
+        XCTAssertEqual(a.writes, writes)
+        a.issue = nil
+        try retry()
+        XCTAssertEqual(a.rect, CGRect(x: 940, y: 206, width: 570, height: 424))
+        try retry()
+        XCTAssertEqual(a.writes, writes + 1)
+    }
+
+    func testVerticalSlipWithAStableHorizontalGrip() throws {
+        let pointer = CGPoint(x: 1060, y: 220)
+        for startX: CGFloat in [916, 928] {
+            for startY: CGFloat in [38, 44, 51] {
+                let a = Fixture()
+                a.rect = CGRect(x: 170, y: 476, width: 570, height: 424)
+                var state = Placements<Fixture>()
+                XCTAssertNil(try state.arrange(.left, window: a, screens: [desktop], gap: 0, mode: .stay))
+                let intent = DragIntent(original: a.rect, start: CGPoint(x: startX, y: startY))
+                let expectedY = pointer.y - (startY - a.rect.minY)
+                // A fast release can be the first sample that actually restores the size.
+                a.rect.origin = CGPoint(x: 120, y: 248)
+                let grip = try XCTUnwrap(state.detach(a, intent: intent, pointer: { pointer }, whileActive: { true }))
+                let expected = CGRect(x: 522, y: expectedY, width: 570, height: 424)
+                XCTAssertEqual(a.rect, expected)
+                // Reported miss, then real drags that landed in the document body,
+                // plus an overshoot in the other direction.
+                for slippedY: CGFloat in [248, 127, 165, pointer.y - 424, -260] {
+                    a.rect.origin.y = slippedY
+                    try grip.correct(pointer: { pointer }, whileActive: { true })
+                    XCTAssertEqual(a.rect, expected)
+                    XCTAssertTrue(a.rect.contains(pointer))
+                    let writes = a.writes
+                    try grip.correct(pointer: { pointer }, whileActive: { true })
+                    XCTAssertEqual(a.writes, writes)
+                }
+                // Preserve a safe horizontal position, even when y still needs correction.
+                a.rect.origin = CGPoint(x: 523, y: 248)
+                var active = true
+                try grip.correct(pointer: { active = false; return pointer }, whileActive: { active })
+                XCTAssertEqual(a.rect.minY, 248)
+                try grip.correct(pointer: { pointer }, whileActive: { true })
+                XCTAssertEqual(a.rect.minY, expectedY)
+                XCTAssertEqual(a.rect.minX, 523)
+                a.rect.origin.y += 2
+                let writes = a.writes
+                try grip.correct(pointer: { pointer }, whileActive: { true })
+                XCTAssertEqual(a.writes, writes)
+                a.rect.origin = CGPoint(x: 546, y: 127)
+                try grip.correct(pointer: { pointer }, whileActive: { true })
+                XCTAssertEqual(a.rect, expected)
+            }
+        }
+    }
+
+    func testLeftAndMiddleGrabsSurviveFastMotionAndLeaveCancelledOrResizedWindowsAlone() throws {
+        for x: CGFloat in [120, 480, 928] {
             let a = Fixture()
             a.rect = CGRect(x: 170, y: 476, width: 570, height: 424)
             var state = Placements<Fixture>()
@@ -332,12 +419,17 @@ extension WindowTests {
             a.rect.origin = CGPoint(x: 40, y: 110)
             let grip = try state.detach(a, intent: intent, pointer: { CGPoint(x: x + 75, y: 124) },
                                         whileActive: { true })
-            if x == 120 {
-                XCTAssertNil(grip)
-                XCTAssertEqual(a.rect.minX, 40)
-                continue
-            }
             let follow = try XCTUnwrap(grip)
+            if x <= 480 {
+                XCTAssertEqual(a.rect.minX, 75)
+                let end = CGPoint(x: 1060, y: 220)
+                // macOS 27 left-grab control: AppKit kept the origin from an earlier sample.
+                a.rect.origin = CGPoint(x: 444, y: 107)
+                try follow.correct(pointer: { end }, whileActive: { true })
+                XCTAssertEqual(a.rect.minX, end.x - x)
+                XCTAssertEqual(a.rect.minY, end.y - 14)
+                XCTAssertTrue(a.rect.contains(end))
+            }
             let writes = a.writes
             let point = CGPoint(x: a.rect.maxX + 5, y: 124)
             try follow.correct(pointer: { point }, whileActive: { false })
