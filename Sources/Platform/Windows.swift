@@ -146,6 +146,8 @@ final class WindowEngine {
     private var activeDrag: OSAllocatedUnfairLock<Bool>?
     private var followingGrip = false
     private var probing = false
+    private var pendingDrag: CGPoint?
+    private var pendingGrip = false
     private var pending = 0
     private let running = OSAllocatedUnfairLock(initialState: true)
     private let interaction = OSAllocatedUnfairLock(initialState: 0)
@@ -182,7 +184,9 @@ final class WindowEngine {
     }
 
     func checkDrag(_ point: CGPoint, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
-        guard !probing, let active = activeDrag else { return }
+        guard let active = activeDrag else { return }
+        // AX may still be reading the initial frame when the final drag event arrives.
+        if probing { pendingDrag = point; return }
         probing = true
         worker.async { [state] in
             let moved = active.withLock { $0 } && state.confirm(point)
@@ -191,8 +195,14 @@ final class WindowEngine {
                     pointer: { CGEvent(source: nil)?.location ?? point }, whileActive: { active.withLock { $0 } })
             }
             DispatchQueue.main.async { [follow = state.grip != nil] in
-                self.probing = false
                 guard active.withLock({ $0 }) else { return }
+                self.probing = false
+                let latest = self.pendingDrag
+                self.pendingDrag = nil
+                if !moved, let latest {
+                    self.checkDrag(latest, completion: completion)
+                    return
+                }
                 self.followingGrip = follow
                 self.followGrip()
                 completion(moved)
@@ -202,20 +212,29 @@ final class WindowEngine {
 
     /// Coalesce drag events into one trailing sample, including when the pointer pauses before mouse-up.
     func followGrip() {
-        guard followingGrip, !probing, let active = activeDrag else { return }
+        guard followingGrip, let active = activeDrag else { return }
+        if probing { pendingGrip = true; return }
         probing = true
+        pendingGrip = false
         worker.asyncAfter(deadline: .now() + 0.025) { [state] in
             if active.withLock({ $0 }) {
                 try? state.grip?.correct(pointer: { CGEvent(source: nil)?.location },
                                          whileActive: { active.withLock { $0 } })
             }
-            DispatchQueue.main.async { self.probing = false }
+            DispatchQueue.main.async {
+                guard active.withLock({ $0 }) else { return }
+                self.probing = false
+                if self.pendingGrip { self.followGrip() }
+            }
         }
     }
 
     func clearDrag() {
         activeDrag?.withLock { $0 = false }
         activeDrag = nil
+        probing = false
+        pendingDrag = nil
+        pendingGrip = false
         followingGrip = false
         worker.async { [state] in state.drag = nil; state.grip = nil; state.moved = false }
     }
@@ -405,11 +424,15 @@ struct RestoredGrip<Window: ArrangedWindow> {
         guard frame.size == size, let point = pointer(), point.x.isFinite, point.y.isFinite,
               whileActive() else { return }
         var target = frame
-        if point.x < frame.minX || frame.maxX - point.x < (size.width - offset.x) / 2 {
-            target.origin.x = (point.x - offset.x).rounded()
+        // A pointer inside the document body can still be far from the title bar.
+        // Allow only the same two-point placement tolerance as other AX writes.
+        let x = (point.x - offset.x).rounded()
+        if point.x < frame.minX || point.x >= frame.maxX || abs(frame.minX - x) > 2 {
+            target.origin.x = x
         }
-        if point.y < frame.minY || point.y >= frame.maxY {
-            target.origin.y = (point.y - offset.y).rounded()
+        let y = (point.y - offset.y).rounded()
+        if point.y < frame.minY || point.y >= frame.maxY || abs(frame.minY - y) > 2 {
+            target.origin.y = y
         }
         guard target != frame else { return }
         _ = try window.apply(target, current: frame, whileActive: whileActive)

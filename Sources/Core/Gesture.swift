@@ -18,14 +18,16 @@ public struct DragIntent {
 }
 
 extension DragIntent {
-    /// Only re-anchor a grab that would land at or beyond the narrower window's right edge.
+    /// Preserve the original grab. Only pull it inward when the restored width
+    /// leaves too little room at the right edge.
     public func restoredGrip(in size: CGSize) -> CGPoint? {
-        let available = size.width - min(32, size.width / 2)
         guard size.width > 0, size.height > 0, size.width < original.width,
-              start.x - original.minX > available else { return nil }
+              original.contains(start) else { return nil }
+        let available = size.width - min(32, size.width / 2)
+        let x = min(max(start.x - original.minX, min(1, size.width / 2)), available)
         let margin = min(1, size.height / 2)
         let y = min(max(start.y - original.minY, margin), size.height - margin)
-        return CGPoint(x: available, y: y)
+        return CGPoint(x: x, y: y)
     }
 
     public func detachedFrame(moving: CGRect, size: CGSize, pointer: CGPoint? = nil) -> CGRect {
