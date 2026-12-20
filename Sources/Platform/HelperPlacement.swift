@@ -20,7 +20,10 @@ extension WindowRef {
             throw WindowIssue.unavailable
         }
         try check()
-        guard helperMinimized() == minimized else { throw WindowIssue.fixed }
+        guard isHelperWindow(), ZenAX.attribute(window, "AXFullScreen") as? Bool != true,
+              (ZenAX.attribute(window, kAXMinimizedAttribute) as? Bool == true) == minimized else {
+            throw WindowIssue.fixed
+        }
         if minimized {
             try check()
             let status = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
