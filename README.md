@@ -3,7 +3,7 @@
 <p align="center">Arrange windows with shortcuts, screen edges, or the menu bar.</p>
 <p align="center">macOS 14+ · English · GPL-3.0-only</p>
 
-[Download LayoutZen 0.1.2](https://github.com/thezensuite/layout-zen/releases/download/v0.1.2/LayoutZen-0.1.2-arm64.dmg) · [SHA-256 checksum](https://github.com/thezensuite/layout-zen/releases/download/v0.1.2/LayoutZen-0.1.2-arm64.dmg.sha256)
+[Download LayoutZen and its SHA-256 checksum](https://github.com/thezensuite/layout-zen/releases/latest)
 
 ## Use
 
@@ -87,6 +87,12 @@ The ad hoc signed app and disk image are in `dist/`. This build has no Apple not
 The CI matrix runs on macOS 15, 26 and 27. Each major has its own light and dark references under Tests/References. Review synthetic renders before changing references. Run the live cases separately on a dedicated desktop.
 
 ## Release on Apple silicon
+
+For a patch release, follow the [GitHub release guide](ci/README.md). Run **LayoutZen release** on the reviewed main commit. Rehearse first, then publish the verified artifact and run **Zen Suite plugin**.
+
+### Local distribution tools
+
+For local testing or a separately coordinated release, use the original signing Mac. Check that the version in the checkout matches the current release before preparing another increment.
 
 1. Start from a clean feature branch containing the latest remote main. Run `swift package resolve` and keep the pull request open so the version commit triggers all three macOS jobs. A manual run of the same workflow on that exact branch and commit also works.
 2. Use the existing Sparkle Keychain account `com.thezensuite.LayoutZen`. Check its public key with the pinned Sparkle `bin/generate_keys --account com.thezensuite.LayoutZen -p` against `SUPublicEDKey`. Keep the private key in Keychain. Rehearse a patch with `./release.py patch` or substitute `minor` for a minor release. This local rehearsal tests the feed without submitting to Apple or publishing.
