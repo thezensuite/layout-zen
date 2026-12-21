@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: thezensuite/zen-workflows/app-ci@ea183f6c0b8427d3a5458c6e08ca6f9918f56d07
+      - uses: thezensuite/zen-workflows/app-ci@da539bb3c691c5a3d97a8d8955cdb406bb9cd299
         with:
           major: ${{ matrix.major }}
           arch: arm64
