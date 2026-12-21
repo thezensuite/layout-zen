@@ -6,13 +6,14 @@ import ZenUI
 private struct Diagram: View {
     let tile: Tile
     var body: some View {
-        Canvas { context, size in
-            let box = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
-            let rim = Path(roundedRect: box, cornerRadius: 4)
-            context.stroke(rim, with: .color(.secondary.opacity(0.65)), lineWidth: 1.25)
+        // Static paths also render in hosts without a Metal device.
+        GeometryReader { geometry in
+            let box = CGRect(origin: .zero, size: geometry.size).insetBy(dx: 1, dy: 1)
+            Path(roundedRect: box, cornerRadius: 4)
+                .stroke(Color.secondary.opacity(0.65), lineWidth: 1.25)
             let content = box.insetBy(dx: 2, dy: 2)
             if let r = tile.target(in: content, current: content.insetBy(dx: 6, dy: 4), gap: 0) {
-                context.fill(Path(roundedRect: r, cornerRadius: 2), with: .color(.accentColor))
+                Path(roundedRect: r, cornerRadius: 2).fill(Color.accentColor)
             }
         }
         .accessibilityHidden(true)
