@@ -124,6 +124,20 @@ class DeliveryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 d.signed_artifact(self.sha, invalid)
 
+    def test_predecessor_architecture_is_independent_of_candidate(self):
+        for version, suffix in [("0.1.3", "-arm64"), ("0.1.4", "")]:
+            previous = dict(tag_name="v" + version, assets=[])
+            with tempfile.TemporaryDirectory() as tmp, patch.object(d, "current", return_value=(
+                    self.sha, self.p, previous)), patch.object(r, "run"), patch.object(
+                    r, "digest", return_value="a" * 64), patch.object(r, "verify") as verify:
+                name = f"LayoutZen-{version}{suffix}.dmg"
+                for asset in [name, name + ".sha256", "appcast.xml"]:
+                    previous["assets"].append(dict(name=asset, state="uploaded", digest="sha256:" + "a" * 64,
+                        browser_download_url=f"{r.BASE}/releases/download/v{version}/{asset}"))
+                d.prior_release(Path(tmp))
+                self.assertEqual(verify.call_args.kwargs["universal"], not suffix)
+                self.assertEqual(r.files(version)[0], f"LayoutZen-{version}.dmg")
+
     def files(self):
         name, sha, feed = r.files(self.version)
         disk = self.folder / name

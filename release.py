@@ -64,8 +64,8 @@ def next_version(old, requested):
     return version
 
 
-def files(version):
-    dmg = f"{APP}-{version}{'' if UNIVERSAL else '-arm64'}.dmg"
+def files(version, *, universal=UNIVERSAL):
+    dmg = f"{APP}-{version}{'' if universal else '-arm64'}.dmg"
     return dmg, dmg + ".sha256", "appcast.xml"
 
 
@@ -119,9 +119,9 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def verify(folder, p):
+def verify(folder, p, *, universal=UNIVERSAL):
     version = p[VERSION]
-    dmg, checksum, feed = files(version)
+    dmg, checksum, feed = files(version, universal=universal)
     expected = f"{digest(folder / dmg)}  {dmg}"
     require((folder / checksum).read_text().strip() == expected, "Checksum mismatch")
     channel = ET.parse(folder / feed).find("channel")
@@ -132,7 +132,7 @@ def verify(folder, p):
     for field, expected in [
         ("version", p[BUILD]), ("shortVersionString", version),
         ("minimumSystemVersion", p["LSMinimumSystemVersion"]),
-        ("hardwareRequirements", None if UNIVERSAL else "arm64"),
+        ("hardwareRequirements", None if universal else "arm64"),
     ]:
         require(item.findtext(SPARKLE + field) == expected, f"Feed mismatch for {field}")
     enclosure = item.find("enclosure")
