@@ -34,3 +34,9 @@ Keep the successful workflow run ID. The artifact named `verified-…` contains 
 Only publication needs repository write access. It checks the signing run, attempt and artifact, uploads a draft and compares every GitHub asset digest and the release notes before making it public.
 
 If the previous key check fails, verify the original signing account. Do not change the public key or relax automatic update verification. For a failed Apple submission, inspect the submission status before retrying. If a draft or tag exists, inspect it before any further write. Run a new rehearsal if the artifact expired or the source, build or predecessor changed.
+
+Run `plugin.yml` with `operation=rehearse` and the successful standalone
+`standalone_run` on the same protected main commit to sign and test the
+universal module without publication. The reserved `0.0.0` test build never
+attaches to a release. Manual recovery for a public release requires
+`operation=attach` after checking the existing release and plugin runs.

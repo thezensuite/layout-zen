@@ -36,7 +36,7 @@ def notes(p):
     if path.is_file():
         body = path.read_text().strip()
     else:
-        body = (f"LayoutZen {version} for Apple silicon on macOS 14 or later.\n\n"
+        body = (f"LayoutZen {version} for Apple silicon and Intel on macOS 14 or later.\n\n"
                 f"[Source archive]({r.BASE}/archive/refs/tags/v{version}.zip) · "
                 f"[Build instructions]({r.BASE}/blob/v{version}/README.md#build-and-test) · "
                 f"[License]({r.BASE}/blob/v{version}/LICENSE)")
@@ -83,7 +83,9 @@ def prior_release(tmp):
     version = last["tag_name"][1:]
     prior = tmp / "previous"
     prior.mkdir()
-    dmg, checksum, feed = r.files(version)
+    # Only the predecessor may use the old name and CPU requirement.
+    universal = tuple(map(int, version.split("."))) > (0, 1, 3)
+    dmg, checksum, feed = r.files(version, universal=universal)
     for name in (dmg, checksum, feed):
         url = f"{r.BASE}/releases/download/v{version}/{name}"
         asset, = (a for a in last["assets"] if a["name"] == name)
@@ -93,13 +95,13 @@ def prior_release(tmp):
               "--max-time", "150", "-o", path, url)
         check(asset["digest"] == "sha256:" + r.digest(path), "Prior asset changed")
     r.run(tmp / "verify", ROOT / "Info.plist", prior / feed, prior / dmg)
-    r.verify(prior, {**p, r.VERSION: version, r.BUILD: str(int(p[r.BUILD]) - 1)})
+    r.verify(prior, {**p, r.VERSION: version, r.BUILD: str(int(p[r.BUILD]) - 1)}, universal=universal)
 
 
 def inspect(app, p):
     check(not app.is_symlink() and r.info(app / "Contents") == p, "Unexpected app or metadata")
     slices = r.run("lipo", "-archs", app / "Contents/MacOS/LayoutZen", capture=True)
-    check(slices == "arm64", "Expected Apple silicon")
+    check(set(slices.split()) == {"arm64", "x86_64"}, "Expected a universal executable")
     r.run("codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
 
 

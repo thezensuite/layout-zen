@@ -113,3 +113,9 @@ Use the full ZenKit revision in Package.swift across all feature dependencies un
 ## License
 
 LayoutZen is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). See [NOTICE](NOTICE) for the original ZenTemplate MIT terms. Each [release](https://github.com/thezensuite/layout-zen/releases) provides source archives for that version.
+
+## Mac architectures
+
+New builds produce one universal DMG for Apple silicon and Intel Macs.
+Earlier downloads with `-arm64.dmg` require Apple silicon. The minimum macOS
+version and existing update feed are unchanged.
