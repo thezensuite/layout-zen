@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export LC_ALL=C
 version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
-name="LayoutZen-$version-arm64.dmg"
+name="LayoutZen-$version.dmg"
 test "$(uname -m)" = arm64
 case "${1:-release}" in
     release)

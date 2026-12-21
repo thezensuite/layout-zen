@@ -19,8 +19,16 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/image/$name.app"
 mkdir -p "$app/Contents/"{MacOS,Resources} "$stage/AppIcon.iconset" "$out"
 cp Info.plist "$app/Contents"
-swift build -c release
-cp "$(swift build -c release --show-bin-path)/$name" "$app/Contents/MacOS/$name"
+# Preserve each slice before SwiftPM reuses its products directory.
+product=LayoutZen
+exe="$app/Contents/MacOS/$product"
+for arch in arm64 x86_64; do
+    swift build -c release --arch "$arch"
+    bin=$(swift build -c release --arch "$arch" --show-bin-path)
+    cp "$bin/$product" "$stage/$arch"
+done
+lipo -create "$stage/arm64" "$stage/x86_64" -output "$exe"
+lipo "$exe" -verify_arch arm64 x86_64
 sparkle=$(find .build/artifacts -type d -name Sparkle.xcframework -print -quit)
 test -n "$sparkle"
 mkdir -p "$app/Contents/Frameworks"
@@ -40,11 +48,11 @@ if [[ "$mode" == release ]]; then
     ./notarize.sh sign-app "$app"
 else
     codesign --force --sign - "$app"
-    codesign --verify --deep --strict "$app"
+    codesign --verify --deep --all-architectures --strict "$app"
 fi
 ln -s /Applications "$stage/image/Applications"
 version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
-name="LayoutZen-$version-$(uname -m).dmg"
+name="LayoutZen-$version.dmg"
 hdiutil create -quiet -volname LayoutZen -srcfolder "$stage/image" -format UDZO "$stage/$name"
 if [[ "$mode" == release ]]; then
     ./notarize.sh sign-image "$stage/$name"

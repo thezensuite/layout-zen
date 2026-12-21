@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 
 APP = "LayoutZen"
 REPO = "thezensuite/layout-zen"
-UNIVERSAL = False
+UNIVERSAL = True
 ROOT = Path(__file__).resolve().parent
 BASE = f"https://github.com/{REPO}"
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"

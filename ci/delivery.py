@@ -36,7 +36,7 @@ def notes(p):
     if path.is_file():
         body = path.read_text().strip()
     else:
-        body = (f"LayoutZen {version} for Apple silicon on macOS 14 or later.\n\n"
+        body = (f"LayoutZen {version} for Apple silicon and Intel on macOS 14 or later.\n\n"
                 f"[Source archive]({r.BASE}/archive/refs/tags/v{version}.zip) · "
                 f"[Build instructions]({r.BASE}/blob/v{version}/README.md#build-and-test) · "
                 f"[License]({r.BASE}/blob/v{version}/LICENSE)")
@@ -99,7 +99,7 @@ def prior_release(tmp):
 def inspect(app, p):
     check(not app.is_symlink() and r.info(app / "Contents") == p, "Unexpected app or metadata")
     slices = r.run("lipo", "-archs", app / "Contents/MacOS/LayoutZen", capture=True)
-    check(slices == "arm64", "Expected Apple silicon")
+    check(set(slices.split()) == {"arm64", "x86_64"}, "Expected a universal executable")
     r.run("codesign", "--verify", "--deep", "--strict", "--all-architectures", app)
 
 

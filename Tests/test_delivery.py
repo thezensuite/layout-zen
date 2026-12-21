@@ -135,7 +135,7 @@ class DeliveryTests(unittest.TestCase):
         item = ET.SubElement(channel, "item")
         for field, value in [
             ("version", self.p[r.BUILD]), ("shortVersionString", self.version),
-            ("minimumSystemVersion", self.p["LSMinimumSystemVersion"]), ("hardwareRequirements", "arm64")
+            ("minimumSystemVersion", self.p["LSMinimumSystemVersion"])
         ]:
             ET.SubElement(item, r.SPARKLE + field).text = value
         ET.SubElement(item, "enclosure", attrib={r.SPARKLE + "edSignature": "fixture", "length": "6",
