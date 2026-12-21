@@ -83,6 +83,15 @@ struct BindingKey: Codable, Hashable {
 final class Model: ObservableObject {
     @Published var gap: Double { didSet { defaults?.set(gap, forKey: "gap") } }
     @Published var drag: Bool { didSet { defaults?.set(drag, forKey: "drag"); reconfigure?() } }
+    @Published var adjacent: AdjacentOptions {
+        didSet { defaults?.set(adjacent.rawValue, forKey: "adjacent"); reconfigure?() }
+    }
+    @Published var doubleClickTitleBar: Bool {
+        didSet { defaults?.set(doubleClickTitleBar, forKey: "doubleClickTitleBar"); reconfigure?() }
+    }
+    @Published var repeatMaximize: Bool {
+        didSet { defaults?.set(repeatMaximize, forKey: "repeatMaximize") }
+    }
     @Published var layoutHelper: Bool {
         didSet { defaults?.set(layoutHelper, forKey: "layoutHelper"); dismissHelper?() }
     }
@@ -111,6 +120,10 @@ final class Model: ObservableObject {
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
+        adjacent = AdjacentOptions(rawValue: defaults?.integer(forKey: "adjacent") ?? 0)
+            .intersection([.dragging, .resizing, .cycling])
+        doubleClickTitleBar = defaults?.bool(forKey: "doubleClickTitleBar") ?? false
+        repeatMaximize = defaults?.bool(forKey: "repeatMaximize") ?? false
         layoutHelper = defaults?.bool(forKey: "layoutHelper") ?? false
         helperCommands = defaults?.bool(forKey: "helperCommands") ?? false
         helperThumbnails = defaults?.bool(forKey: "helperThumbnails") ?? false
@@ -131,8 +144,13 @@ final class Model: ObservableObject {
         } else { keys = BindingKey.defaults }
     }
 
-    func allowsHelper(_ source: HelperSource) -> Bool {
-        layoutHelper && !stageManager && recording == nil && (source == .drag ? drag : helperCommands)
+    func allowsHelper(_ source: WindowSource) -> Bool {
+        guard layoutHelper, !stageManager, recording == nil else { return false }
+        switch source {
+        case .drag: return drag
+        case .shortcut, .menu: return helperCommands
+        case .titleBar: return false
+        }
     }
 
     func handleRecording(_ event: NSEvent) -> Bool {

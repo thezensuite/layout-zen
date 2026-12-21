@@ -3,7 +3,7 @@ import CoreGraphics
 
 public struct DragIntent {
     public let original: CGRect
-    private let start: CGPoint
+    public let start: CGPoint
     public init(original: CGRect, start: CGPoint) {
         self.original = original
         self.start = start

@@ -9,7 +9,7 @@
 
 Open LayoutZen and choose **Enable Accessibility…** in its menu bar panel. Allow this copy of the app in System Settings → Privacy & Security → Accessibility. You can still configure shortcuts and spacing without permission. Only optional window thumbnails use Screen Recording access.
 
-Click the menu bar icon for a visual layout picker. Escape closes the panel. Press ⌘, in the panel or right-click the icon for Settings. Actions apply to the focused standard window. A fixed-size app, a full-screen window or an app with a minimum width can limit the result.
+Click the menu bar icon for a visual layout picker. Escape closes the panel. Press ⌘, in the panel or right-click the icon for Settings. Single-window actions apply to the focused standard window. A fixed-size app, a full-screen window or an app with a minimum width can limit the result.
 
 ### Default shortcuts
 
@@ -28,7 +28,35 @@ The 22 defaults follow the [Recommended shortcuts in Rectangle 2.0.6](https://gi
 | Restore the original frame | Delete (⌫) |
 | Previous or next display | Command + ←, → |
 
-In **Shortcuts**, record a key with Control, Option or Command. Add Shift if desired. Click × to clear a shortcut. A warning means macOS refused a registration. Letter labels follow physical US keyboard positions. When upgrading from the earlier preview, custom and cleared bindings take priority. If a custom key occupies a new default, the new action stays unassigned. Reset All restores the table above.
+In **Shortcuts**, find the layout by its menu bar diagram or name. Click its shortcut and record a key with Control, Option or Command. Add Shift if desired. Click × to clear a shortcut. A warning means macOS refused a registration. Letter labels follow physical US keyboard positions. When upgrading from the earlier preview, custom and cleared bindings take priority. If a custom key occupies a new default, the new action stays unassigned. Reset All restores the table above.
+
+### Multiple windows
+
+Open the menu bar panel and choose a diagram under **Multiple windows**. The darker cell in light mode or brighter cell in dark mode marks the focused window. Hover over a diagram for its name. To run a layout with one keystroke, assign it under **Settings → Shortcuts → Multiple windows**. All eight start unassigned and the existing 22 shortcuts stay intact.
+
+| Command | Windows | Placement |
+| --- | --- | --- |
+| Left & Right, Top & Bottom | 2 | Focused window on the left or top, next window opposite |
+| Left & Quarters, Right & Quarters | 3 | Focused window in the named half, next two stacked on the other side |
+| Corner Tiles | 4 | Two rows of two |
+| Thirds Tiles, Fourths Tiles | 3 or 4 | Equal columns, or rows on portrait displays |
+| Sixths Tiles | 6 | Three columns and two rows, reversed on portrait displays |
+
+LayoutZen fills the remaining cells in reading order, taking windows from front to back on the focused display in the current Space. Two documents from the same app can participate. Hidden apps, minimized windows, full-screen windows and fixed-size neighbors are skipped. The command keeps focus on the original window and bypasses Layout Helper. Use **Restore** on each window separately.
+
+The command checks for enough eligible windows before moving any. If an app refuses a size, LayoutZen tries to undo the changes while the selection is still valid. A focus, Space or display change interrupts the operation. The app never substitutes another window for a closed document. Some indistinguishable windows cannot be arranged safely.
+
+### Resize adjacent windows
+
+In **Settings → Layouts → Resize adjacent windows**, turn on any combination of the following actions. They start off.
+
+- **After dragging a window edge** updates neighbors when you release the mouse. For example, drag the left window of a 50/50 pair to 60% and the right window takes the other 40%. This works with **Drag to snap** off.
+- **When using Larger or Smaller** adjusts the other windows after each size step (⌃⌥= or ⌃⌥− by default).
+- **When cycling half or corner sizes** moves the shared edge when a repeated command changes a half or corner width. Choose **Cycle sizes** under **Repeated shortcuts** to try it.
+
+The windows must touch or be separated by the configured spacing. LayoutZen checks the original shared edges on this display, keeps the gap and leaves the far edges in place. A half next to two quarters can resize both neighbors together. Moving the whole window or changing the focused app does not link the windows into a permanent group.
+
+These actions follow the [Rectangle Pro keyboard commands](https://rectangleapp.com/pro/docs/keyboard-shortcuts/) and [adjacent adjustment options](https://rectangleapp.com/pro/docs/behavior/#adjacent-adjustments). Window selection, ordering and unassigned keys above describe LayoutZen.
 
 ### Repeat a shortcut
 
@@ -38,6 +66,13 @@ In **Layouts**, choose what happens when you repeat a command. Repeats use the m
 - **Cycle sizes** changes halves and corner widths from ½ to ⅔ to ⅓. **Move, then cycle sizes** starts cycling at the last display edge.
 - **Cycle displays** repeats the layout on the next display. **Cycle corners and sizes** steps through corner positions and changes the size of halves. **Switch sides** alternates opposite halves on one screen.
 - **Keep the same layout** disables repeat sequences. Otherwise, D and G with ⌃⌥ step through the thirds in opposite directions and E and T alternate the outer two-thirds positions. In Cycle displays mode, changing displays takes precedence.
+
+### Maximize and go back
+
+Use **Maximize** (⌃⌥↩) to fill the work area with your configured spacing. Two independent options in **Settings → Layouts** start off.
+
+- **Repeat Maximize shortcut to restore** returns to the size and position just before Maximize. For example, snap left, maximize, then press ⌃⌥↩ again to get the left half back. **Restore** (⌃⌥⌫) still returns to the frame before the first snap.
+- **Double-click title bar to maximize** lets you double-click an empty part of a standard title bar to maximize, then double-click again to go back. This also works with drag snapping off. In **System Settings → Desktop & Dock**, set the title bar double-click action to **No Action** (**Do Nothing** on older versions). LayoutZen leaves this setting untouched and skips the gesture while macOS handles it. Some apps use custom title bars that LayoutZen cannot identify.
 
 ### Drag a window
 
@@ -51,7 +86,11 @@ Drag a title bar until the pointer reaches a target. Release to accept the previ
 | Remaining side edge | Left or right half | Top, middle or bottom third |
 | Bottom edge | Left, middle or right third | Left or right half |
 
-Slide from an outer third along the same edge into the middle to cover two thirds. Going straight to the middle gives just the middle third. **Layouts** controls drag snapping and the gap between windows (0–32 pt). On macOS 15 and later, LayoutZen rechecks half and corner snaps after native tiling settles so that system margins do not replace your gap. If two previews appear, turn off the competing macOS tiling options in Desktop & Dock or disable this app's drag feature. LayoutZen never writes system tiling settings.
+Slide from an outer third along the same edge into the middle to cover two thirds. Going straight to the middle gives just the middle third. Open **Settings → Layouts** to control drag snapping and repeated shortcuts.
+
+Use the **Window spacing** slider or the arrows next to the value to set a gap of 0–32 pt. The half, third and quarter previews update together without moving any windows.
+
+On macOS 15 and later, LayoutZen rechecks half and corner snaps after native tiling settles so that system margins do not replace your gap. If two previews appear, turn off the competing macOS tiling options in Desktop & Dock or disable this app's drag feature. LayoutZen never writes system tiling settings.
 
 ### Layout Helper
 
@@ -59,6 +98,7 @@ Turn on **Settings → Layouts → Layout Helper** to choose a neighbor after a 
 
 - Snap a window to a half, corner, third or two-thirds region. The chooser appears in the first empty region on that display. It respects the actual window size, configured gap and existing visible tiles. Stage Manager suspends the helper.
 - Click a card or use arrows or Tab, then Return or Space. The first arrow or Tab reveals focus after a drag. A shortcut starts with the first card focused. A minimized window restores only when selected.
+- To fill the display with the first snapped window instead, click the diagonal arrows next to × or use the Maximize shortcut (⌃⌥↩ by default). The chooser closes. Any neighbors you already placed keep their frames.
 - Continue in reading order until all regions are filled or there are no more candidates. Press Esc, click × or click outside to stop. Windows already placed stay in position. Use **Restore** on each window separately.
 
 The chooser lists standard windows of visible apps on the same display, including minimized windows. Icons and titles work with Accessibility alone. When enabling the helper, choose **Use Icons and Titles** or **Enable Window Thumbnails…**. You can also enable thumbnails later in the picker or in Layouts. Only thumbnails need Screen Recording access. LayoutZen uses temporary, per-window images only while choosing. Nothing is saved to disk. Minimized, ambiguous or unavailable previews fall back to icons. See [NOTICE](NOTICE) for Rectangle attribution.

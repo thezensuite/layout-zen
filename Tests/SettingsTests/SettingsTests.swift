@@ -63,7 +63,7 @@ final class SettingsTests: XCTestCase {
             // macOS 15 reports a 1 pt difference in fitting height on CI.
             // Pad the test canvas and let taller panels keep their natural height.
             let view = PrimaryPanel(model: Model(), services: services, perform: { _ in }, settings: {})
-                .frame(minHeight: enabled ? 360 : 112, alignment: .top)
+                .frame(minHeight: enabled ? 430 : 112, alignment: .top)
             check(view, name: enabled ? "panel" : "permission", directory: dir)
         }
     }
