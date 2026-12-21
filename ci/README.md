@@ -29,14 +29,35 @@ Keep the successful workflow run ID. The artifact named `verified-…` contains 
 
 1. Confirm the same commit is still at the head of protected `main`, and that the public release has not changed. Run **LayoutZen release** with `publish`, the same SHA and previous tag, and the successful rehearsal run ID.
 2. Check the [latest release](https://github.com/thezensuite/layout-zen/releases/latest). Confirm the tag targets the reviewed commit. Download the public DMG and checksum, verify the signatures and Gatekeeper assessments, and test **Settings → System → Check Now** on the previous release.
-3. Verify that the plugin job requested **Zen Suite plugin** after publication. Only dispatch it manually if the handoff failed and no asset or submission is pending. The existing plugin workflow checks the public release and skips any asset already present. Verify **Notify Plugin Registry** and the installed version in Zen Suite. A release created with the workflow token does not start the legacy release listener. See [GitHub workflow triggers](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+3. Check the independent **Zen Suite plugin** and **Notify Plugin Registry** runs. Plugin failure does not change the standalone result.
 
 Only publication needs repository write access. It checks the signing run, attempt and artifact, uploads a draft and compares every GitHub asset digest and the release notes before making it public.
 
 If the previous key check fails, verify the original signing account. Do not change the public key or relax automatic update verification. For a failed Apple submission, inspect the submission status before retrying. If a draft or tag exists, inspect it before any further write. Run a new rehearsal if the artifact expired or the source, build or predecessor changed.
 
-Run `plugin.yml` with `operation=rehearse` and the successful standalone
-`standalone_run` on the same protected main commit to sign and test the
-universal module without publication. The reserved `0.0.0` test build never
-attaches to a release. Manual recovery for a public release requires
-`operation=attach` after checking the existing release and plugin runs.
+## Parallel Zen Suite plugin
+
+On the first standalone rehearsal attempt, the optional `plugin-plan` job
+exports the protected commit, previous tag and exact version from the app
+planner. A separate **Zen Suite plugin** run reads only the marker name.
+It builds, signs and notarizes the module independently. Two clean Macs
+load the signed file on Intel and Apple silicon. No app job waits for it.
+
+Plugin runs queue in one group. If the plugin finishes first, the
+publication event selects its artifact by commit, version, producer run,
+attempt, artifact ID and SHA-256. If publication finishes first, the
+producer checks the live tag again after both load checks. In either order
+the pinned SDK rechecks the stable release and bytes before upload. The
+registry receives a notification only after a successful attachment.
+
+If either workflow fails, inspect the app, plugin jobs, Apple submissions
+and release assets before recovery. Never rerun signing to retry an upload.
+On protected main, dispatch `plugin.yml` with `operation=attach` to reuse
+verified bytes or explicitly backfill the latest stable release when no
+usable artifact remains. Check for a pending producer first. An existing
+asset is never replaced. Candidates expire after seven days.
+
+For a separate nonpublishing test, use `operation=rehearse` and a successful
+`standalone_run` on this protected commit. The reserved version `0.0.0` is
+excluded from publication. Keep `ci/plugin_parallel.py` identical to the
+reviewed Zen Suite `Tools/Plugins/parallel.py` when updating the SDK.
