@@ -52,9 +52,17 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(d.metadata(self.previous), self.p)
         self.assertTrue(d.notes(self.p).startswith("Developer ID signed and notarized.\n\n"))
         self.assertEqual(d.current("rehearse")[0], self.sha)
-        for wrong in ("", "v0.0.0", self.tag, "v0.1", "v0.1.2-test"):
+        for wrong in ("", "v0.0.0", "v1.0.0", "v0.1", "v0.1.2-test"):
             with self.subTest(tag=wrong), self.assertRaises(ValueError):
                 d.metadata(wrong)
+
+    def test_auto_patch_uses_original_build_and_public_key(self):
+        patch = d.metadata(self.tag)
+        self.assertEqual(patch[r.VERSION], r.next_version(self.version, "patch"))
+        self.assertEqual(int(patch[r.BUILD]), int(self.p[r.BUILD]) + 1)
+        self.assertEqual(patch["SUPublicEDKey"], self.p["SUPublicEDKey"])
+        self.assertIn("v" + patch[r.VERSION] + ".zip", d.notes(patch))
+        self.assertEqual(self.p, r.info(r.ROOT))
 
     def test_gate_before_signing(self):
         apple.authorize(self.env)

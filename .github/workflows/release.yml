@@ -1,4 +1,5 @@
 name: LayoutZen release
+run-name: "${{ inputs.operation || github.event_name }} · ${{ github.sha }}"
 on:
   workflow_dispatch:
     inputs:
@@ -164,3 +165,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SIGNED_DIGEST: ${{ steps.promote.outputs.digest }}
         run: python3 -B ci/delivery.py publish
+
+  plugin:
+    needs: publish
+    if: inputs.operation == 'publish' && needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions: {actions: write, contents: read}
+    steps:
+      - name: Request the independent plugin after verified publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .target_commitish)" = "$GITHUB_SHA"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/plugin.yml/dispatches" -f ref=main
