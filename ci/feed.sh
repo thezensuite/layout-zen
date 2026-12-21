@@ -22,7 +22,7 @@ case "${1:-}" in
         ;;
     sign)
         out="$RUNNER_TEMP/final"
-        version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+        version=$(plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/image/LayoutZen.app/Contents/Info.plist")
         name="LayoutZen-$version-arm64.dmg"
         url="https://github.com/thezensuite/layout-zen/releases/download/v$version/"
         if ! printf '%s\n' "$key" | "$tools/generate_appcast" --ed-key-file - \

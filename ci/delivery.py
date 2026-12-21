@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
 import sys
@@ -18,15 +19,27 @@ REPO_ID = 1500855103
 
 def metadata(previous):
     p = r.info(ROOT)
-    check(previous.startswith("v") and r.next_version(previous[1:], "patch") == p[r.VERSION],
-          "The reviewed Info.plist must contain the next patch version")
+    check(previous.startswith("v"), "Expected a stable tag")
+    version = r.next_version(previous[1:], "patch")
+    line, patch = version.rsplit(".", 1)
+    baseline, initial = p[r.VERSION].rsplit(".", 1)
+    check(line == baseline and int(patch) >= int(initial), "Review a new release line or rollback")
     check(p[r.BUILD].isdigit() and int(p[r.BUILD]) > 1, "Expected an increasing build number")
+    p[r.BUILD] = str(int(p[r.BUILD]) + int(patch) - int(initial))
+    p[r.VERSION] = version
     return p
 
 
 def notes(p):
     version = p[r.VERSION]
-    body = (ROOT / "ci" / "notes" / (version + ".md")).read_text().strip()
+    path = ROOT / "ci" / "notes" / (version + ".md")
+    if path.is_file():
+        body = path.read_text().strip()
+    else:
+        body = (f"LayoutZen {version} for Apple silicon on macOS 14 or later.\n\n"
+                f"[Source archive]({r.BASE}/archive/refs/tags/v{version}.zip) · "
+                f"[Build instructions]({r.BASE}/blob/v{version}/README.md#build-and-test) · "
+                f"[License]({r.BASE}/blob/v{version}/LICENSE)")
     for target in (f"archive/refs/tags/v{version}.zip", f"blob/v{version}/README.md#build-and-test",
                    f"blob/v{version}/LICENSE"):
         check(f"]({r.BASE}/{target})" in body, "Missing versioned source link")
@@ -92,11 +105,17 @@ def inspect(app, p):
 
 def prepare(tmp):
     p = metadata(os.environ["ZEN_PREVIOUS"])
-    r.run("./build.sh", "dev")
+    info = ROOT / "Info.plist"
+    original = info.read_bytes()
+    try:
+        info.write_bytes(plistlib.dumps(p, sort_keys=False))
+        r.run("./build.sh", "dev")
+        app = ROOT / "dist/LayoutZen.app"
+        inspect(app, p)
+        r.verify_payload(ROOT / "dist" / r.files(p[r.VERSION])[0], p, notarized=False, src=ROOT)
+    finally:
+        info.write_bytes(original)
     r.run("git", "diff", "--exit-code")
-    app = ROOT / "dist/LayoutZen.app"
-    inspect(app, p)
-    r.verify_payload(ROOT / "dist" / r.files(p[r.VERSION])[0], p, notarized=False, src=ROOT)
     out = tmp / "unsigned"
     out.mkdir()
     r.run("ditto", "-c", "-k", "--keepParent", app, out / "candidate.zip")
