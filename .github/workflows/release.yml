@@ -105,7 +105,9 @@ jobs:
 
   sign:
     needs: prepare
-    if: inputs.operation == 'rehearse'
+    # Reused PR checks skip the test ancestor. Require the gated build itself to pass.
+    if: >-
+      !cancelled() && inputs.operation == 'rehearse' && needs.prepare.result == 'success'
     environment: release
     runs-on: macos-15
     timeout-minutes: 120
