@@ -312,6 +312,15 @@ class ReuseTests(unittest.TestCase):
                     reuse.main()
                 self.assertEqual(output.read_text(), "verified=true\n")
 
+    def test_signing_after_skipped_matrix_still_requires_a_successful_build(self):
+        release = (r.ROOT / d.WORKFLOW).read_text()
+        sign = release.split("\n  sign:\n")[1].split("\n  publish:\n")[0]
+        self.assertIn("needs: prepare", sign)
+        condition = sign.split("if: >-")[1].split("environment:")[0].strip()
+        self.assertEqual(condition, "!cancelled() && inputs.operation == 'rehearse' && needs.prepare.result == 'success'")
+        self.assertIn("needs.prepare.outputs.artifact", sign)
+        self.assertIn("needs.prepare.outputs.digest", sign)
+
     def test_reuse_is_limited_to_successful_rehearsal_plans(self):
         build = (r.ROOT / ".github/workflows/build.yml").read_text()
         release = (r.ROOT / d.WORKFLOW).read_text()
