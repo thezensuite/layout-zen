@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - id: source
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - uses: thezensuite/zen-workflows/app-ci@0553b75bafef0f6b49a086d5069a8d699b01dd2a
         with:
           major: ${{ matrix.major }}
@@ -38,7 +40,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: settings-${{ matrix.runner }}
+          name: ${{ job.status == 'success' && 'settings' || 'diagnostics' }}-${{ matrix.runner }}-pr${{ github.event.pull_request.number || 0 }}-${{ steps.source.outputs.tree }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ZenSnapshots/
           if-no-files-found: error
           retention-days: 7

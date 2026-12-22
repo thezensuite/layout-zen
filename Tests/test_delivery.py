@@ -3,6 +3,7 @@ import copy
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 import apple
 import delivery as d
+import reuse
 
 r = d.r
 
@@ -202,6 +204,12 @@ class DeliveryTests(unittest.TestCase):
 
     def test_publish_only_the_same_verified_bytes(self):
         self.prepare_publication()
+        files = d.verify_set(self.folder, self.p)
+        plugin = self.folder / f"{r.APP}-{self.p[r.VERSION]}-plugin-v1-arm64.dylib"
+        plugin.write_bytes(b"plugin")
+        digest = d.manifest({**files, plugin.name: "sha256:" + r.digest(plugin)})
+        self.history(digest)
+        os.environ["SIGNED_DIGEST"] = digest
 
         def publish(*args):
             self.assertIn("draft=false", args)
@@ -213,9 +221,25 @@ class DeliveryTests(unittest.TestCase):
                 patch.object(r, "run", side_effect=publish) as edit:
             d.publish(self.folder)
         create.assert_called_once()
+        self.assertNotIn(plugin, create.call_args.args)
         self.assertIn("--draft", create.call_args.args)
         self.assertIn(self.sha, create.call_args.args)
         edit.assert_called_once()
+
+    def test_automatic_plugin_uses_only_two_clean_native_macs(self):
+        workflow = (r.ROOT / ".github/workflows/plugin.yml").read_text()
+        self.assertIn("types: [completed]", workflow)
+        self.assertIn("ref: " + d.paired.SDK, workflow)
+        for name in ("build", "sign"):
+            job = workflow.split(f"\n  {name}:\n")[1].split("\n\n")[0]
+            self.assertIn("if: github.event_name == 'workflow_dispatch'", job)
+        verify = workflow.split("\n  verify:\n")[1].split("\n  resolve:\n")[0]
+        self.assertIn("runner: [macos-15, macos-15-intel]", verify)
+        self.assertIn("needs.plan.outputs.paired || needs.sign.outputs.artifact", verify)
+        self.assertIn("python3 -B ci/plugin.py smoke", verify)
+        self.assertNotIn("secrets.", verify)
+        self.assertIn("needs.verify.result == 'success'", workflow)
+        self.assertIn("needs.plan.outputs.artifact || needs.plan.outputs.paired || needs.sign.outputs.artifact", workflow)
 
     def test_no_pr_secrets_and_pinned_actions(self):
         workflow = (r.ROOT / d.WORKFLOW).read_text()
@@ -235,6 +259,67 @@ class DeliveryTests(unittest.TestCase):
         self.assertLess(sign.index("ci/feed.sh check"), sign.index("ci/apple.py"))
         self.assertLess(sign.index("ci/apple.py"), sign.index("ci/feed.sh sign"))
         self.assertNotIn("secrets.", (r.ROOT / ".github/workflows/build.yml").read_text())
+
+
+class ReuseTests(unittest.TestCase):
+    def setUp(self):
+        self.sha, self.tree = "1" * 40, "2" * 40
+        self.pr = dict(number=42, merged_at="today", merge_commit_sha=self.sha, base={"ref": "main"},
+                       head={"repo": {"full_name": r.REPO}, "sha": "3" * 40})
+        self.run_info = dict(id=37, event="pull_request", head_sha=self.pr["head"]["sha"],
+                             head_repository=self.pr["head"]["repo"].copy(),
+                             status="completed", conclusion="success", head_commit={"tree_id": self.tree})
+        self.artifacts = [dict(name=f"settings-{label}-pr42-{self.tree}-{i+1}", expired=False)
+                          for i, label in enumerate(sorted(reuse.RUNNERS))]
+
+    def result(self):
+        replies = [[self.pr], {"workflow_runs": [self.run_info]}, {"artifacts": self.artifacts}]
+        with patch.object(r, "api", side_effect=replies):
+            return reuse.verified_run(self.sha, self.tree)
+
+    def test_reuse_only_the_merged_pull_request(self):
+        self.assertEqual(self.result(), 37)
+        for key, value in (("merged_at", None), ("merge_commit_sha", "0" * 40),
+                           ("base", {"ref": "feature"}), ("head", {"repo": {"full_name": "fork/app"}})):
+            with self.subTest(key=key), patch.dict(self.pr, {key: value}):
+                self.assertIsNone(self.result())
+        for key, value in (("event", "push"), ("status", "in_progress"), ("conclusion", "failure"),
+                           ("head_sha", "0" * 40), ("head_commit", {"tree_id": "0" * 40}),
+                           ("head_repository", {"full_name": "fork/app"})):
+            with self.subTest(key=key), patch.dict(self.run_info, {key: value}):
+                self.assertIsNone(self.result())
+
+    def test_complete_platform_coverage_for_the_tested_tree(self):
+        for item in self.artifacts:
+            for field in ({"expired": True}, {"name": item["name"].replace("pr42", "pr41")},
+                          {"name": item["name"].replace(self.tree, "0" * 40)}):
+                with patch.dict(item, field):
+                    self.assertIsNone(self.result())
+        self.artifacts.pop()
+        self.assertIsNone(self.result())
+
+    def test_unavailable_or_incomplete_evidence_runs_all_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            output.touch()
+            with patch.dict(os.environ, GITHUB_OUTPUT=str(output)), \
+                    patch.object(d, "guard", return_value=self.sha), patch.object(r, "git", return_value=self.tree), \
+                    patch.object(r, "api", side_effect=[[], [{}], subprocess.CalledProcessError(1, "gh")]):
+                for _ in range(3):
+                    reuse.main()
+                self.assertEqual(output.read_text(), "")
+                with patch.object(reuse, "verified_run", return_value=37):
+                    reuse.main()
+                self.assertEqual(output.read_text(), "verified=true\n")
+
+    def test_reuse_is_limited_to_successful_rehearsal_plans(self):
+        build = (r.ROOT / ".github/workflows/build.yml").read_text()
+        release = (r.ROOT / d.WORKFLOW).read_text()
+        self.assertEqual(set(re.findall(r"runner: ([\w-]+), major:", build)), reuse.RUNNERS)
+        self.assertIn("steps.source.outputs.tree", build)
+        self.assertIn("needs.reuse.outputs.verified != 'true'", release)
+        self.assertIn("needs.reuse.result == 'success' && needs.reuse.outputs.verified == 'true'", release)
+        self.assertIn("needs.plan.result == 'success'", release)
 
 
 if __name__ == "__main__":

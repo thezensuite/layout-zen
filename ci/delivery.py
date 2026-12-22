@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import release as r
+import paired
 
 check = r.require
 WORKFLOW = ".github/workflows/release.yml"
@@ -121,7 +122,6 @@ def prepare(tmp):
     out = tmp / "unsigned"
     out.mkdir()
     r.run("ditto", "-c", "-k", "--keepParent", app, out / "candidate.zip")
-    output("digest", r.digest(out / "candidate.zip"))
 
 
 def validate_image(tmp, dmg, p):
@@ -195,9 +195,10 @@ def verify_release(release, tag, sha, expected, body, draft):
 def publish(folder):
     sha, p, previous = current("publish")
     tag = "v" + p[r.VERSION]
+    plugin = paired.separate(folder, r.APP, p[r.VERSION])
     files = verify_set(folder, p)
     _, digest = signed_artifact(sha, os.environ["ZEN_REHEARSAL"])
-    check(manifest(files) == digest == os.environ["SIGNED_DIGEST"], "Signed artifacts changed")
+    check(manifest({**files, **plugin}) == digest == os.environ["SIGNED_DIGEST"], "Signed artifacts changed")
     body = notes(p)
     r.gh("create", tag, "--draft", "--target", sha, "--title", f"LayoutZen {p[r.VERSION]}",
          "--notes", body, *(folder / name for name in sorted(files)))
@@ -234,17 +235,20 @@ def main(action):
         sha, _, _ = current(mode)
         print(f"LayoutZen {p[r.VERSION]} ({p[r.BUILD]}) from {sha}")
     elif action == "prepare":
-        prepare(tmp)
+        paired.prepare(tmp, r.APP, p[r.VERSION], lambda: prepare(tmp))
+        output("digest", r.digest(tmp / "unsigned/candidate.zip"))
     elif action == "inspect":
         inspect(tmp / "image/LayoutZen.app", p)
+        paired.isolate(tmp, r.APP, p[r.VERSION])
     elif action == "before-sign":
         prior_release(tmp)
+        paired.before_sign(tmp, r.api)
     elif action == "filename":
         print(dmg)
     elif action == "validate":
         validate_image(tmp, tmp / "final" / dmg, p)
     elif action == "digest":
-        output("digest", manifest(verify_set(tmp / "final", p)))
+        output("digest", manifest(paired.include(tmp, r.APP, p[r.VERSION], verify_set(tmp / "final", p))))
     elif action == "promotion":
         promotion()
     elif action == "publish":
