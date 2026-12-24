@@ -306,8 +306,9 @@ final class WindowEngine {
                     let issue = try state.placements.arrange(tile, window: drag.window, screens: [screen],
                         destination: screen, original: drag.baseline, gap: gap, mode: .stay)
                     let snap = state.placements.snap(drag.window)
+                    let changed = state.placements.requestedChange
                     DispatchQueue.main.async {
-                        self.finishSnap(snap, issue: issue, token: token, requestedAt: requestedAt,
+                        self.finishSnap(snap, changed: changed, issue: issue, token: token, requestedAt: requestedAt,
                                         helper: helper, gap: gap, completion: completion)
                     }
                 } else if let grip = state.grip {
@@ -361,18 +362,20 @@ final class WindowEngine {
             let result: WindowIssue?
             var delay: TimeInterval?
             var snap: Snap?
+            var changed = false
             do {
                 let window = try WindowRef.focused(pid: pid)
                 result = try state.placements.arrange(action, window: window, screens: screens, gap: gap, mode: mode)
                 delay = state.placements.restoreDelay
                 snap = state.placements.snap(window)
+                changed = state.placements.requestedChange
             } catch { result = error as? WindowIssue ?? .unavailable }
-            DispatchQueue.main.async { [delay, snap] in
+            DispatchQueue.main.async { [delay, snap, changed] in
                 self.pending -= 1
                 if let delay {
-                    self.verifyRestore(after: delay, token: token, screens: screens, completion: completion)
+                    self.verifyRestore(after: delay, changed: changed, token: token, screens: screens, completion: completion)
                 } else {
-                    self.finishSnap(snap, issue: result, token: token, requestedAt: requestedAt,
+                    self.finishSnap(snap, changed: changed, issue: result, token: token, requestedAt: requestedAt,
                                     helper: helper, gap: gap, completion: completion)
                 }
             }
@@ -381,11 +384,17 @@ final class WindowEngine {
 
     private typealias Snap = Placements<WindowRef>.Snap
 
-    private func finishSnap(_ snap: Snap?, issue: WindowIssue?, token: Int, requestedAt: TimeInterval,
+    private func finishSnap(_ snap: Snap?, changed: Bool, issue: WindowIssue?, token: Int, requestedAt: TimeInterval,
                             helper: HelperSession?, gap: CGFloat,
                             completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
-        guard let snap else { helper?.cancel(); completion(issue); return }
+        guard let snap else {
+            SuiteAction.completed(changed && issue == nil && interaction.withLock { $0 == token })
+            helper?.cancel()
+            completion(issue)
+            return
+        }
         let finish: @MainActor @Sendable (Arrangement?, WindowIssue?) -> Void = { saved, result in
+            SuiteAction.completed(changed && saved != nil && result == nil && self.interaction.withLock { $0 == token })
             if let saved {
                 helper?.begin(window: snap.window, saved: saved, screens: [snap.display], gap: gap)
             } else { helper?.cancel() }
@@ -439,7 +448,7 @@ final class WindowEngine {
     }
 
     // Never sleep on the AX queue or move a window after another user interaction.
-    private func verifyRestore(after delay: TimeInterval, token: Int, screens: [Display], retry: Bool = true,
+    private func verifyRestore(after delay: TimeInterval, changed: Bool, token: Int, screens: [Display], retry: Bool = true,
                                completion: @escaping @MainActor @Sendable (WindowIssue?) -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.interaction.withLock({ $0 == token }), screens == Display.connected else { return }
@@ -452,8 +461,9 @@ final class WindowEngine {
                     guard interaction.withLock({ $0 == token }) else { return }
                     if retry, result == nil {
                         // Count from the completed AX write, even if the app took time to respond.
-                        self.verifyRestore(after: 0.2, token: token, screens: screens, retry: false, completion: completion)
+                        self.verifyRestore(after: 0.2, changed: changed, token: token, screens: screens, retry: false, completion: completion)
                     } else {
+                        SuiteAction.completed(!retry && changed && result == nil)
                         completion(result)
                     }
                 }
@@ -520,6 +530,8 @@ struct Placements<Window: ArrangedWindow> {
     }
     private var history: [(window: Window, placement: Arrangement, drop: TopDrop?)] = []
     private var restoring: (window: Window, target: CGRect, drop: TopDrop, delay: TimeInterval)?
+    // Compare the requested frame with the actual starting frame, not older history.
+    private(set) var requestedChange = false
     var restoreDelay: TimeInterval? { restoring?.delay }
 
     struct Snap {
@@ -569,6 +581,7 @@ struct Placements<Window: ArrangedWindow> {
                           original: CGRect? = nil, gap: CGFloat, mode: RepeatMode,
                           now: TimeInterval = ProcessInfo.processInfo.systemUptime,
                           os: ZenOSVersion = .current) throws -> WindowIssue? {
+        requestedChange = false
         restoring = nil
         latestSnap = nil
         try window.validate()
@@ -594,6 +607,7 @@ struct Placements<Window: ArrangedWindow> {
             target = r
         }
         let before = original ?? frame
+        requestedChange = !before.matches(target)
         let saved = previous?.baseline(before: before) ?? before
         let check = SnapSettlement(command: command, display: screen, target: target, before: frame,
                                    drop: destination != nil, os: os)
