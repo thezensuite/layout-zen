@@ -27,6 +27,7 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
     }
 
     func start() {
+        if !context.services.isPreview { SuiteAction.start() }
         enabled = true
         panel.delegate = self
         if context.standalone {
@@ -119,6 +120,7 @@ final class Controller: NSObject, ZenSession, NSWindowDelegate {
     }
 
     func stop() async {
+        SuiteAction.stop()
         enabled = false
         refresh?.invalidate()
         refresh = nil

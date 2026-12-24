@@ -119,3 +119,7 @@ LayoutZen is licensed under the [GNU General Public License, version 3 only](LIC
 New builds produce one universal DMG for Apple silicon and Intel Macs.
 Earlier downloads with `-arm64.dmg` require Apple silicon. The minimum macOS
 version and existing update feed are unchanged.
+
+### Optional product events
+
+This build does not enable product events. If explicitly configured, LayoutZen reports a verified action directly through ZenKit with a standalone or plug-in label. Standalone launch is a separate event. The shared random ID comes from the signed host's local Keychain group. The legacy Suite notification path is mutually exclusive with direct delivery. See [ZenKit configuration](https://github.com/thezensuite/zen-kit/blob/4eb95e10f4e1dd7498ae991f3deb5f611bd3ff14/PRODUCT_EVENTS.md).
