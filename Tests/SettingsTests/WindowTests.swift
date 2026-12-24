@@ -29,6 +29,15 @@ final class WindowTests: XCTestCase {
     private let bounds = CGRect(x: 0, y: 0, width: 1200, height: 800)
     private var screen: Display { Display(bounds: bounds, work: bounds.insetBy(dx: 0, dy: 20)) }
 
+    func testOnlyChangedTargetsQualifyForUsage() throws {
+        let window = Fixture()
+        var state = Placements<Fixture>()
+        for changed in [true, false] {
+            XCTAssertNil(try state.arrange(.left, window: window, screens: [screen], gap: 0, mode: .stay))
+            XCTAssertEqual(state.requestedChange, changed)
+        }
+    }
+
     func testWindowHistoriesAreIndependentAndRestoreIsConsumed() throws {
         let a = Fixture(), b = Fixture()
         var state = Placements<Fixture>()
